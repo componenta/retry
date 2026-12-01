@@ -4,24 +4,46 @@ permissions:
   contents: read
 jobs:
   contracts:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.4', '8.5']
+        include:
+          - os: ubuntu-latest
+            php: '8.4'
+            coverage: pcov
+          - os: ubuntu-latest
+            php: '8.5'
+            coverage: none
+          - os: windows-latest
+            php: '8.4'
+            coverage: none
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          coverage: none
+          coverage: ${{ matrix.coverage }}
           tools: composer:v2
-      # Backoff has no confirmed stable release yet. This is a root-only CI override.
-      # Remove it when the stable package is independently verified on Packagist.
+      # Resolve metadata and source from the same immutable Backoff checkout.
+      # This development fixture does not establish stable registry availability.
+      - uses: actions/checkout@v4
+        with:
+          repository: componenta/backoff
+          ref: 45a4a9804fcc399e95cdacc97d1800214fb4a573
+          path: .ci/backoff
+          persist-credentials: false
       - name: Configure development dependency
+        shell: bash
         run: |
-          composer config repositories.backoff vcs https://github.com/componenta/backoff.git
-          composer require --no-update 'componenta/backoff:dev-main#45a4a9804fcc399e95cdacc97d1800214fb4a573 as 1.0.0'
+          test "$(git -C .ci/backoff rev-parse HEAD)" = '45a4a9804fcc399e95cdacc97d1800214fb4a573'
+          composer config repositories.backoff '{"type":"path","url":".ci/backoff","options":{"versions":{"componenta/backoff":"1.0.0"},"symlink":false}}'
       - run: composer update --prefer-dist --no-interaction --no-progress
       - run: composer test:standalone
       - run: composer check
+      - if: matrix.coverage == 'pcov'
+        run: composer coverage
+      - if: matrix.coverage == 'pcov' && github.event_name == 'workflow_dispatch'
+        run: composer mutate

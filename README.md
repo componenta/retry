@@ -7,12 +7,13 @@ A small, synchronous retry executor for PHP 8.4+ (64-bit). It composes with [Com
 The library requires `componenta/backoff:^1.0`. A stable Backoff release has not been verified yet. Until that release is published, use a root-only development override; do not treat a successful development installation as evidence of stable registry availability.
 
 ```sh
-composer config repositories.backoff vcs https://github.com/componenta/backoff.git
-composer require --no-update 'componenta/backoff:dev-main#45a4a9804fcc399e95cdacc97d1800214fb4a573 as 1.0.0'
+git clone https://github.com/componenta/backoff.git .ci/backoff
+git -C .ci/backoff checkout --detach 45a4a9804fcc399e95cdacc97d1800214fb4a573
+composer config repositories.backoff '{"type":"path","url":".ci/backoff","options":{"versions":{"componenta/backoff":"1.0.0"},"symlink":false}}'
 composer install
 ```
 
-The commands above are for a checkout of this repository, not a published installation. Once a compatible release is available, remove the temporary override.
+The commands above are for a checkout of this repository, not a published installation. The local path repository reads both source and Composer metadata from the pinned checkout; the explicit version is a development fixture, not evidence of publication. Once a compatible release is available, remove the temporary override.
 
 ## Usage
 
@@ -77,7 +78,7 @@ $result = $report->unwrap();
 | `CallbackCondition(callable)` | Classify returned values and thrown exceptions using an application predicate. |
 | `RetryAttempt` | Readonly attempt number, elapsed milliseconds, result, nullable exception; `unwrap()` preserves outcome. |
 | `RetryReport` | Readonly final attempt, reason and total observed elapsed milliseconds. |
-| `SleeperInterface` / `NativeSleeper` | Wait in integer milliseconds; interrupted native sleeps resume. |
+| `SleeperInterface` / `NativeSleeper` | Wait in integer milliseconds; long native waits are split into platform-safe chunks and interrupted waits resume. |
 | `MonotonicClockInterface` / `NativeMonotonicClock` | Nonnegative nondecreasing millisecond ticks, independent of civil time. |
 
 Optional `minimumDelay(RetryAttempt): int` is a delay floor: the executor uses the greater of the Backoff value and the floor. HTTP-specific Retry-After parsing and replayability checks belong in the adapter. The optional `beforeWait(RetryAttempt, int): void` hook is invoked only for a candidate that fits the current limits, including zero delay. The budget is checked again afterward, so the hook does not guarantee another invocation. Zero delay skips the sleeper. Exceptions raised by callbacks, delay strategies, clock or sleeper propagate immediately; they are never classified as operation failures.
@@ -103,4 +104,4 @@ composer coverage  # requires a coverage driver; target >= 95%
 composer mutate    # requires a coverage driver; target >= 90%
 ```
 
-The standalone runner and Pest execute the same named contract cases. Time and sleeps are controlled with test doubles; the suite also uses the actual FixedBackoff strategy. The native sleeper has a small smoke check without wall-clock timing assertions. Coverage and mutation thresholds are targets, not measured claims. See [design specification](docs/design.md) for precise sequencing and acceptance criteria.
+The standalone runner and Pest execute the same named contract cases. Time and sleeps are controlled with test doubles; the suite also uses the actual FixedBackoff strategy. Native calls have a real short smoke check and controlled test-only shims for interrupted sleeps, platform-safe delay splitting, and unavailable clock readings. A closed-form timing oracle independently checks 1,512 configurations. CI tests Linux on PHP 8.4/8.5 and Windows on PHP 8.4. Coverage runs on Linux PHP 8.4; mutation testing runs on manual workflow dispatch. Coverage and mutation thresholds are targets, not measured claims. See [design specification](docs/design.md) for precise sequencing and acceptance criteria.
