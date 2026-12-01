@@ -40,6 +40,8 @@ jobs:
         run: |
           test "$(git -C .ci/backoff rev-parse HEAD)" = '45a4a9804fcc399e95cdacc97d1800214fb4a573'
           composer config repositories.backoff '{"type":"path","url":".ci/backoff","options":{"versions":{"componenta/backoff":"1.0.0"},"symlink":false}}'
+      - name: Check standalone source bootstrap
+        run: php tests/run.php --backoff-source=.ci/backoff/src
       - run: composer update --prefer-dist --no-interaction --no-progress
       - run: composer test:standalone
       - run: composer check

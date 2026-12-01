@@ -17,9 +17,9 @@ function check(bool $condition, string $message): void
 }
 
 /** @return array{int, string, string} */
-function executeRunner(string $root): array
+function executeRunner(string $root, string ...$arguments): array
 {
-    $process = proc_open([PHP_BINARY, '-d', 'error_reporting=0', '-d', 'display_errors=stderr', $root . '/tests/run.php'],
+    $process = proc_open([PHP_BINARY, '-d', 'error_reporting=0', '-d', 'display_errors=stderr', $root . '/tests/run.php', ...$arguments],
         [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $root);
     if (!is_resource($process)) {
         throw new RuntimeException('Cannot launch runner fixture.');
@@ -64,10 +64,42 @@ CASES;
     [$code, $stdout, $stderr] = executeRunner($root);
     check($code !== 0 && str_contains($stderr, 'bootstrap probe') && !str_contains($stdout, 'PASS '),
         'Caught bootstrap diagnostic did not abort the suite.');
+    // Explicit source mode must neither load Composer nor conceal an invalid path.
+    check(mkdir($root . '/src') && mkdir($root . '/backoff source'), 'Cannot create source fixtures.');
+    check(file_put_contents($root . '/vendor/autoload.php', '<?php throw new RuntimeException("unexpected Composer bootstrap");') !== false,
+        'Cannot write Composer exclusion fixture.');
+    check(file_put_contents($root . '/src/RunnerProbe.php', '<?php namespace Componenta\\Retry; final class RunnerProbe {}') !== false,
+        'Cannot write Retry source fixture.');
+    check(file_put_contents($root . '/backoff source/BackoffInterface.php', '<?php namespace Componenta\\Backoff; interface BackoffInterface {}') !== false,
+        'Cannot write Backoff source fixture.');
+    $sourceCases = <<<'CASES'
+<?php
+namespace Componenta\Retry\Tests;
+function cases(): array
+{
+    return ['explicit source bootstrap' => static function (): void {
+        if (!class_exists(\Componenta\Retry\RunnerProbe::class) || !interface_exists(\Componenta\Backoff\BackoffInterface::class)) {
+            throw new \RuntimeException('Expected both source namespaces.');
+        }
+    }];
+}
+CASES;
+    check(file_put_contents($root . '/tests/cases.php', $sourceCases) !== false, 'Cannot write source test fixture.');
+    [$code, $stdout, $stderr] = executeRunner($root, '--backoff-source=backoff source');
+    check($code === 0 && str_contains($stdout, 'PASS explicit source bootstrap') && $stderr === '',
+        'Source bootstrap failed: ' . $stdout . $stderr);
+    foreach (['--backoff-source=', '--backoff-source=missing', '--unknown'] as $argument) {
+        [$code, $stdout, $stderr] = executeRunner($root, $argument);
+        check($code !== 0 && !str_contains($stdout, 'PASS ') && !str_contains($stderr, 'unexpected Composer bootstrap'),
+            'Invalid source argument did not fail before loading dependencies: ' . $argument);
+    }
     echo "Standalone runner regression checks passed.\n";
 } finally {
-    foreach (['/tests/run.php', '/tests/cases.php', '/vendor/autoload.php'] as $path) {
+    foreach (['/tests/run.php', '/tests/cases.php', '/vendor/autoload.php', '/src/RunnerProbe.php', '/backoff source/BackoffInterface.php'] as $path) {
         if (is_file($root . $path)) { unlink($root . $path); }
+    }
+    foreach (['/src', '/backoff source'] as $directory) {
+        if (is_dir($root . $directory)) { rmdir($root . $directory); }
     }
     rmdir($root . '/tests');
     rmdir($root . '/vendor');

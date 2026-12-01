@@ -17,7 +17,28 @@ set_error_handler(static function (int $severity, string $message, string $file,
 }, E_ALL);
 
 $root = dirname(__DIR__);
-require $root . '/vendor/autoload.php';
+if ($argc === 1) {
+    require $root . '/vendor/autoload.php';
+} elseif ($argc === 2 && str_starts_with($argv[1], '--backoff-source=')) {
+    // Explicit, test-only source mode. Do not silently fall back from Composer.
+    $source = substr($argv[1], strlen('--backoff-source='));
+    $backoff = $source === '' ? false : realpath($source);
+    if ($backoff === false || !is_file($backoff . '/BackoffInterface.php')) {
+        throw new InvalidArgumentException('Expected an existing Backoff src directory.');
+    }
+    $prefixes = ['Componenta\\Retry\\' => $root . '/src', 'Componenta\\Backoff\\' => $backoff];
+    spl_autoload_register(static function (string $class) use ($prefixes): void {
+        foreach ($prefixes as $prefix => $directory) {
+            if (str_starts_with($class, $prefix)) {
+                $path = $directory . '/' . str_replace('\\', '/', substr($class, strlen($prefix))) . '.php';
+                if (is_file($path)) { require $path; }
+                return;
+            }
+        }
+    });
+} else {
+    throw new InvalidArgumentException('Usage: php tests/run.php [--backoff-source=/path/to/backoff/src]');
+}
 require __DIR__ . '/cases.php';
 $cases = Componenta\Retry\Tests\cases();
 if ($diagnostic !== null) {

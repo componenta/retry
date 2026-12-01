@@ -104,4 +104,13 @@ composer coverage  # requires a coverage driver; target >= 95%
 composer mutate    # requires a coverage driver; target >= 90%
 ```
 
+With PHP 8.4+ and a checkout of the pinned Backoff source, the same contracts can also be exercised without Composer or a vendor directory:
+
+```sh
+php tests/runner-regression.php
+php tests/run.php --backoff-source=.ci/backoff/src
+```
+
+The explicit source mode is a test-only bootstrap for Retry and the supplied Backoff source. It does not silently fall back from Composer, download dependencies, or verify package publication, Composer resolution, Pest, static analysis or coverage. CI checks the pinned Backoff commit and runs the source-mode suite before installing Composer dependencies, then runs the regular Composer-based checks.
+
 The standalone runner and Pest execute the same named contract cases. The standalone command also runs an isolated regression probe of its own exit status and diagnostic handling. The runner enables E_ALL independently of php.ini and fails on an unsuppressed diagnostic even if the operation catches the converted exception; bootstrap diagnostics also fail the suite. PHPUnit is configured to fail on warnings, notices, deprecations, risky tests and empty suites. Time and sleeps are controlled with test doubles; the suite also uses the actual FixedBackoff and composed ExponentialBackoff, JitteredBackoff and FullJitter strategies with deterministic random draws. Boundary cases exercise named functions, static and instance methods, invokable objects, by-reference method arguments, all exception allowlist entries, and extreme negative integers. Native calls have a real short smoke check and controlled test-only shims for interrupted sleeps, platform-safe delay splitting, and unavailable clock readings. A closed-form timing oracle independently checks 1,512 configurations. A deterministic absolute-timeline oracle checks another 2,500 variable-cost schedules, asserting complete callback and sleep traces, terminal reasons, original exception identity and elapsed times, including origins near PHP_INT_MAX. The case registry rejects empty suites and duplicate names across case groups. Regression cases cover immediate and deferred reassignment of callback arguments passed by reference, preserving the original result, exception, delay and deadline. CI tests Linux on PHP 8.4/8.5 and Windows on PHP 8.4. Coverage runs on Linux PHP 8.4; mutation testing runs on manual workflow dispatch. Coverage and mutation thresholds are targets, not measured claims. See [design specification](docs/design.md) for precise sequencing and acceptance criteria.
