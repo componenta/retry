@@ -66,7 +66,9 @@ final readonly class RetryExecutor
             }
             if ($policy->minimumDelay !== null) {
                 /** @var mixed $minimum */
-                $minimum = ($policy->minimumDelay)($attempt);
+                // Unpack a temporary array so a by-reference callable cannot
+                // replace the executor's snapshot variable. Payload identity is shared.
+                $minimum = ($policy->minimumDelay)(...[$attempt]);
                 if (!is_int($minimum) || $minimum < 0) {
                     throw new UnexpectedValueException('Minimum delay must be a nonnegative integer.');
                 }
@@ -78,7 +80,8 @@ final readonly class RetryExecutor
             }
 
             if ($beforeWait !== null) {
-                $beforeWait($attempt, $delay);
+                // A notification must not grant write access to validated state.
+                $beforeWait(...[$attempt, $delay]);
                 $elapsed = $this->elapsed($start, $lastTick);
                 if (!$this->fits($budget, $elapsed, $delay)) {
                     return new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed);

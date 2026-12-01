@@ -17,6 +17,7 @@ require_once __DIR__ . '/native-functions.php';
 require_once __DIR__ . '/edge-cases.php';
 require_once __DIR__ . '/lifecycle-cases.php';
 require_once __DIR__ . '/timeline-cases.php';
+require_once __DIR__ . '/callback-cases.php';
 
 function same(mixed $expected, mixed $actual): void
 {
@@ -303,5 +304,5 @@ function cases(): array
             same(2, $outer->lastAttempt->attemptNumber); same([1, 1, 1], $backoff->ordinals);
         },
     ];
-    return mergeCases(edgeCases(), lifecycleCases(), timelineCases(), $base);
+    return mergeCases(edgeCases(), lifecycleCases(), timelineCases(), callbackCases(), $base);
 }
