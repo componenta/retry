@@ -91,6 +91,10 @@ final readonly class RetryExecutor
             if (!$this->fits($budget, $elapsed, 0)) {
                 return new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed);
             }
+            // Admission is committed at the last budget check. Preserve the last
+            // outcome until then, but release our references before the next call.
+            // Destructors may run here; their failures are not operation failures.
+            unset($value, $exception, $attempt);
             ++$number;
         }
     }
