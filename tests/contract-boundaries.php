@@ -96,5 +96,85 @@ function boundaryCases(): array
             same([2, 4, 10, 2], $time->sleeps); same(18, $report->elapsedMilliseconds);
             same(5, $report->unwrap()); same(StopReason::AttemptsExhausted, $report->reason);
         },
+        'default executor uses native clock and sleeper together' => static function (): void {
+            $tick = 100_000_000; $reads = 0; $requests = []; $calls = 0;
+            NativeCalls::$clock = static function (bool $numeric) use (&$tick, &$reads): int {
+                ++$reads;
+                same(true, $numeric);
+                return $tick;
+            };
+            NativeCalls::$sleep = static function (int $seconds, int $nanoseconds) use (&$requests, &$tick): bool {
+                $requests[] = [$seconds, $nanoseconds];
+                $tick += $seconds * 1_000_000_000 + $nanoseconds;
+                return true;
+            };
+            try {
+                $report = (new RetryExecutor())->run(static function () use (&$calls, &$tick): int {
+                    $tick += 2_000_000;
+                    return ++$calls;
+                }, new RetryPolicy(4, new Backoff(4), new CallbackCondition(static fn() => true), 9));
+                same(2, $calls); same(2, $report->unwrap());
+                same(2, $report->lastAttempt->attemptNumber);
+                same(8, $report->lastAttempt->elapsedMilliseconds); same(8, $report->elapsedMilliseconds);
+                same(StopReason::TimeBudgetExhausted, $report->reason);
+                same([[0, 4_000_000]], $requests); same(true, $reads > 0);
+            } finally {
+                NativeCalls::$clock = null;
+                NativeCalls::$sleep = null;
+            }
+        },
+        'default executor operates with real native dependencies' => static function (): void {
+            $calls = 0;
+            $report = (new RetryExecutor())->run(static function () use (&$calls): int { return ++$calls; },
+                new RetryPolicy(2, new Backoff(1), new CallbackCondition(static fn() => true)));
+            same(2, $calls); same(2, $report->unwrap());
+            same(StopReason::AttemptsExhausted, $report->reason);
+            same(true, $report->elapsedMilliseconds >= $report->lastAttempt->elapsedMilliseconds);
+        },
+        'interrupted sleep rounds every remainder upward without losing time' => static function (): void {
+            foreach ([0, 1, 999, 1000, 1001, 499_999_999, 999_998_999, 999_999_000, 999_999_001, 999_999_999] as $ns) {
+                foreach ([0, 7] as $seconds) {
+                    $requests = [];
+                    NativeCalls::$sleep = static function (int $s, int $n) use (&$requests, $seconds, $ns): array|bool {
+                        $requests[] = [$s, $n];
+                        return count($requests) === 1 ? ['seconds' => $seconds, 'nanoseconds' => $ns] : true;
+                    };
+                    try {
+                        (new NativeSleeper())->sleep(8000);
+                        same([8, 0], $requests[0]);
+                        if ($seconds === 0 && $ns === 0 && count($requests) === 1) { continue; }
+                        same(2, count($requests));
+                        [$s, $n] = $requests[1];
+                        $requested = $s * 1_000_000_000 + $n;
+                        $remainder = $seconds * 1_000_000_000 + $ns;
+                        same(true, $s >= 0 && $n >= 0 && $n < 1_000_000_000);
+                        same(0, $n % 1000);
+                        same(true, $requested >= $remainder && $requested - $remainder < 1000);
+                    } finally {
+                        NativeCalls::$sleep = null;
+                    }
+                }
+            }
+        },
+        'native failure during a later chunk or resumed remainder aborts the wait' => static function (): void {
+            foreach ([false, true] as $interrupted) {
+                $requests = [];
+                NativeCalls::$sleep = static function (int $s, int $n) use (&$requests, $interrupted): array|bool {
+                    $requests[] = [$s, $n];
+                    return match (count($requests)) {
+                        1 => true,
+                        2 => $interrupted ? ['seconds' => 1, 'nanoseconds' => 999] : false,
+                        default => false,
+                    };
+                };
+                try {
+                    raises(RuntimeException::class, static fn() => (new NativeSleeper())->sleep(PHP_INT_MAX));
+                    same($interrupted ? 3 : 2, count($requests));
+                    if ($interrupted) { same([1, 1000], $requests[2]); }
+                } finally {
+                    NativeCalls::$sleep = null;
+                }
+            }
+        },
     ];
 }
