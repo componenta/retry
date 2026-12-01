@@ -102,5 +102,42 @@ function lifecycleCases(): array
             same(2, $calls); same(42, $report->unwrap()); same(StopReason::ConditionDeclined, $report->reason);
             same(10, $report->lastAttempt->elapsedMilliseconds); same(10, $report->elapsedMilliseconds);
         },
+        'interleaved fiber calls keep independent attempt counts and budgets' => static function (): void {
+            $time = new FakeTime(); $time->now = 100;
+            $backoff = new Backoff(4); $executor = new RetryExecutor($time, $time);
+            $policy = new RetryPolicy(2, $backoff, new CallbackCondition(static fn() => true), 10);
+            $aCalls = 0; $bCalls = 0;
+            $first = new \Fiber(static function () use ($time, $executor, $policy, &$aCalls) {
+                return $executor->run(static function () use ($time, &$aCalls): string {
+                    $time->now += 2;
+                    return 'a' . ++$aCalls;
+                }, $policy, static function (RetryAttempt $attempt, int $delay): void {
+                    \Fiber::suspend([$attempt->attemptNumber, $attempt->elapsedMilliseconds, $delay]);
+                });
+            });
+            same([1, 2, 4], $first->start());
+            same(true, $first->isSuspended());
+            same(102, $time->now);
+            $second = new \Fiber(static function () use ($time, $executor, $policy, &$bCalls) {
+                return $executor->run(static function () use ($time, &$bCalls): string {
+                    ++$time->now;
+                    return 'b' . ++$bCalls;
+                }, $policy);
+            });
+            $second->start();
+            same(true, $second->isTerminated());
+            $b = $second->getReturn();
+            same('b2', $b->unwrap()); same(2, $b->lastAttempt->attemptNumber);
+            same(6, $b->elapsedMilliseconds); same(StopReason::AttemptsExhausted, $b->reason);
+            same(108, $time->now);
+            $first->resume();
+            same(true, $first->isTerminated());
+            $a = $first->getReturn();
+            same('a1', $a->unwrap()); same(1, $a->lastAttempt->attemptNumber);
+            same(2, $a->lastAttempt->elapsedMilliseconds); same(8, $a->elapsedMilliseconds);
+            same(StopReason::TimeBudgetExhausted, $a->reason);
+            same(1, $aCalls); same(2, $bCalls); same([4], $time->sleeps);
+            same([1, 1], $backoff->ordinals);
+        },
     ];
 }
