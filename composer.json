@@ -19,7 +19,7 @@
     },
     "scripts": {
         "test": "@php vendor/bin/pest --configuration=phpunit.xml.dist",
-        "test:standalone": "@php tests/run.php",
+        "test:standalone": ["@php tests/runner-regression.php", "@php tests/run.php"],
         "analyse": "@php vendor/bin/phpstan analyse src --level=max --no-progress",
         "coverage": "@php vendor/bin/pest --configuration=phpunit.xml.dist --coverage --min=95",
         "mutate": "@php vendor/bin/pest --configuration=phpunit.xml.dist --mutate --everything --min=90",
