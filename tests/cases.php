@@ -16,6 +16,7 @@ use UnexpectedValueException;
 require_once __DIR__ . '/native-functions.php';
 require_once __DIR__ . '/edge-cases.php';
 require_once __DIR__ . '/lifecycle-cases.php';
+require_once __DIR__ . '/timeline-cases.php';
 
 function same(mixed $expected, mixed $actual): void
 {
@@ -24,7 +25,7 @@ function same(mixed $expected, mixed $actual): void
         return;
     }
     if ($expected !== $actual) {
-        throw new RuntimeException('Unexpected value: ' . var_export($actual, true));
+        throw new \AssertionError('Unexpected value: ' . var_export($actual, true));
     }
 }
 
@@ -39,7 +40,7 @@ function raises(string $class, callable $call): Throwable
         same(true, $e instanceof $class);
         return $e;
     }
-    throw new RuntimeException('Expected ' . $class);
+    throw new \AssertionError('Expected ' . $class);
 }
 
 final class FakeTime implements MonotonicClockInterface, SleeperInterface
@@ -69,11 +70,37 @@ final class Backoff implements BackoffInterface
     }
 }
 
+/** @param array<string, \Closure(): void> ...$groups
+ * @return array<string, \Closure(): void>
+ */
+function mergeCases(array ...$groups): array
+{
+    $merged = [];
+    foreach ($groups as $group) {
+        foreach ($group as $name => $case) {
+            if (array_key_exists($name, $merged)) {
+                throw new LogicException('Duplicate contract case: ' . $name);
+            }
+            $merged[$name] = $case;
+        }
+    }
+    if ($merged === []) {
+        throw new LogicException('No contract cases registered.');
+    }
+    return $merged;
+}
+
+/** @return array<string, \Closure(): void> */
 function cases(): array
 {
-    return [
-        ...edgeCases(),
-        ...lifecycleCases(),
+    $base = [
+        'test runner rejects duplicate and empty case groups' => static function (): void {
+            $case = static function (): void {};
+            same(['first' => $case, 'second' => $case], mergeCases(['first' => $case], ['second' => $case]));
+            same('Duplicate contract case: first', raises(LogicException::class,
+                static fn() => mergeCases(['first' => $case], ['first' => $case]))->getMessage());
+            same('No contract cases registered.', raises(LogicException::class, static fn() => mergeCases())->getMessage());
+        },
         'first success and exact result identity' => static function (): void {
             $time = new FakeTime(); $backoff = new Backoff();
             $value = new RuntimeException('returned, not thrown');
@@ -276,4 +303,5 @@ function cases(): array
             same(2, $outer->lastAttempt->attemptNumber); same([1, 1, 1], $backoff->ordinals);
         },
     ];
+    return mergeCases(edgeCases(), lifecycleCases(), timelineCases(), $base);
 }
