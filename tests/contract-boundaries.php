@@ -176,5 +176,81 @@ function boundaryCases(): array
                 }
             }
         },
+        'run reports nonretryable errors and explicitly retries allowed errors' => static function (): void {
+            $error = new \TypeError('operation failed'); $time = new FakeTime(); $calls = 0;
+            $backoff = new Backoff(3); $executor = new RetryExecutor($time, $time);
+            $report = $executor->run(static function () use (&$calls, $error): never { ++$calls; throw $error; },
+                new RetryPolicy(3, $backoff, new RetryOnException(RuntimeException::class)));
+            same(1, $calls); same(StopReason::ConditionDeclined, $report->reason);
+            same($error, $report->lastAttempt->exception); same($error, raises(\TypeError::class, $report->unwrap(...)));
+            same([], $backoff->ordinals); same([], $time->sleeps);
+            $calls = 0;
+            $report = $executor->run(static function () use (&$calls, $error): string {
+                if (++$calls === 1) { throw $error; }
+                return 'recovered';
+            }, new RetryPolicy(3, $backoff, new RetryOnException(\TypeError::class)));
+            same('recovered', $report->unwrap()); same(2, $calls);
+            same(StopReason::ConditionDeclined, $report->reason); same([1], $backoff->ordinals);
+            same([3], $time->sleeps); same(3, $report->elapsedMilliseconds);
+        },
+        'execute forwards observers and preserves exhausted outcomes' => static function (): void {
+            $first = new RuntimeException('transient'); $last = new RuntimeException('terminal');
+            foreach ([new \stdClass(), false, $last] as $outcome) {
+                $time = new FakeTime(); $calls = 0; $events = [];
+                $executor = new RetryExecutor($time, $time);
+                $policy = new RetryPolicy(2, new Backoff(4), new RetryOnException(RuntimeException::class));
+                $operation = static function () use (&$calls, $first, $outcome): mixed {
+                    if (++$calls === 1) { throw $first; }
+                    if ($outcome instanceof RuntimeException) { throw $outcome; }
+                    return $outcome;
+                };
+                $observer = static function (RetryAttempt $attempt, int $delay) use (&$events): void {
+                    $events[] = [$attempt->attemptNumber, $attempt->exception, $delay];
+                };
+                if ($outcome instanceof RuntimeException) {
+                    same($outcome, raises(RuntimeException::class, static fn() => $executor->execute($operation, $policy, $observer)));
+                } else {
+                    same($outcome, $executor->execute($operation, $policy, $observer));
+                }
+                same(2, $calls); same([[1, $first, 4]], $events); same([4], $time->sleeps);
+            }
+        },
+        'maximum elapsed budget permits the last representable millisecond' => static function (): void {
+            $time = new FakeTime(); $calls = 0;
+            $report = (new RetryExecutor($time, $time))->run(static function () use ($time, &$calls): int {
+                if (++$calls === 2) { ++$time->now; }
+                return $calls;
+            }, new RetryPolicy(3, new Backoff(PHP_INT_MAX - 1), new CallbackCondition(retryFirstAttempt(...)), PHP_INT_MAX));
+            same(2, $calls); same([PHP_INT_MAX - 1], $time->sleeps);
+            same(PHP_INT_MAX, $report->elapsedMilliseconds);
+            same(PHP_INT_MAX, $report->lastAttempt->elapsedMilliseconds);
+            same(StopReason::ConditionDeclined, $report->reason); same(2, $report->unwrap());
+            $time = new FakeTime();
+            $report = (new RetryExecutor($time, $time))->run(static fn() => false,
+                new RetryPolicy(2, new Backoff(0), new CallbackCondition(static fn() => true), PHP_INT_MAX, static fn() => PHP_INT_MAX));
+            same(StopReason::TimeBudgetExhausted, $report->reason);
+            same(1, $report->lastAttempt->attemptNumber); same([], $time->sleeps);
+        },
+        'invalid callback values never become retry decisions or delays through coercion' => static function (): void {
+            foreach ([null, 0, 1, '', '0', 'true', 0.0, 1.0, NAN, INF, [], new \stdClass()] as $invalid) {
+                $time = new FakeTime(); $calls = 0; $backoff = new Backoff(2);
+                $executor = new RetryExecutor($time, $time);
+                $operation = static function () use (&$calls): int { return ++$calls; };
+                raises(UnexpectedValueException::class, static fn() => $executor->run($operation,
+                    new RetryPolicy(2, $backoff, new CallbackCondition(static fn() => $invalid))));
+                same(1, $calls); same([], $backoff->ordinals); same([], $time->sleeps);
+                if (!is_int($invalid)) {
+                    raises(UnexpectedValueException::class, static fn() => $executor->run($operation,
+                        new RetryPolicy(2, $backoff, new CallbackCondition(static fn() => true), null, static fn() => $invalid)));
+                    same(2, $calls); same([1], $backoff->ordinals); same([], $time->sleeps);
+                }
+            }
+            foreach ([false, true] as $invalid) {
+                $time = new FakeTime(); $backoff = new Backoff(2);
+                raises(UnexpectedValueException::class, static fn() => (new RetryExecutor($time, $time))->run(static fn() => null,
+                    new RetryPolicy(2, $backoff, new CallbackCondition(static fn() => true), null, static fn() => $invalid)));
+                same([1], $backoff->ordinals); same([], $time->sleeps);
+            }
+        },
     ];
 }
