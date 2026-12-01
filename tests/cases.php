@@ -20,14 +20,52 @@ require_once __DIR__ . '/timeline-cases.php';
 require_once __DIR__ . '/callback-cases.php';
 require_once __DIR__ . '/contract-boundaries.php';
 
+/** Preserve test assertion failures even when a tested callback catches Throwable. */
+final class ContractAssertions
+{
+    private static ?Throwable $failure = null;
+
+    /** @param \Closure(): void $case */
+    public static function run(\Closure $case): void
+    {
+        $previous = self::$failure;
+        self::$failure = null;
+        try {
+            $case();
+            self::rethrowFailure();
+        } catch (Throwable $error) {
+            throw self::$failure ?? $error;
+        } finally {
+            self::$failure = $previous;
+        }
+    }
+
+    public static function fail(Throwable $error): never
+    {
+        self::$failure ??= $error;
+        throw $error;
+    }
+
+    public static function rethrowFailure(): void
+    {
+        if (self::$failure !== null) {
+            throw self::$failure;
+        }
+    }
+}
+
 function same(mixed $expected, mixed $actual): void
 {
-    if (class_exists(\PHPUnit\Framework\Assert::class)) {
-        \PHPUnit\Framework\Assert::assertSame($expected, $actual);
-        return;
-    }
-    if ($expected !== $actual) {
-        throw new \AssertionError('Unexpected value: ' . var_export($actual, true));
+    try {
+        if (class_exists(\PHPUnit\Framework\Assert::class)) {
+            \PHPUnit\Framework\Assert::assertSame($expected, $actual);
+            return;
+        }
+        if ($expected !== $actual) {
+            throw new \AssertionError('Unexpected value: ' . var_export($actual, true));
+        }
+    } catch (Throwable $error) {
+        ContractAssertions::fail($error);
     }
 }
 
@@ -36,13 +74,17 @@ function raises(string $class, callable $call): Throwable
     try {
         $call();
     } catch (Throwable $e) {
+        // PHPUnit assertions can themselves be RuntimeExceptions. They must
+        // never satisfy an expected exception from the library under test.
+        ContractAssertions::rethrowFailure();
         if (!$e instanceof $class) {
             throw $e;
         }
         same(true, $e instanceof $class);
         return $e;
     }
-    throw new \AssertionError('Expected ' . $class);
+    ContractAssertions::rethrowFailure();
+    ContractAssertions::fail(new \AssertionError('Expected ' . $class));
 }
 
 final class FakeTime implements MonotonicClockInterface, SleeperInterface
@@ -102,6 +144,47 @@ function cases(): array
             same('Duplicate contract case: first', raises(LogicException::class,
                 static fn() => mergeCases(['first' => $case], ['first' => $case]))->getMessage());
             same('No contract cases registered.', raises(LogicException::class, static fn() => mergeCases())->getMessage());
+        },
+        'assertion failures cannot satisfy expected exceptions' => static function (): void {
+            foreach ([Throwable::class, RuntimeException::class] as $expected) {
+                $reached = false; $original = null;
+                $caught = raises(Throwable::class, static function () use ($expected, &$reached, &$original): void {
+                    ContractAssertions::run(static function () use ($expected, &$reached, &$original): void {
+                        raises($expected, static function () use (&$original): void {
+                            try { same(1, 2); } catch (Throwable $error) { $original = $error; throw $error; }
+                        });
+                        $reached = true;
+                    });
+                });
+                same(false, $reached); same($original, $caught);
+            }
+        },
+        'assertion failures survive retry recovery and do not leak across cases' => static function (): void {
+            $time = new FakeTime(); $calls = 0; $report = null; $original = null;
+            $caught = raises(Throwable::class, static function () use ($time, &$calls, &$report, &$original): void {
+                ContractAssertions::run(static function () use ($time, &$calls, &$report, &$original): void {
+                    $report = (new RetryExecutor($time, $time))->run(static function () use (&$calls, &$original): string {
+                        if (++$calls === 1) {
+                            try { same(1, 2); } catch (Throwable $error) { $original = $error; throw $error; }
+                        }
+                        return 'recovered';
+                    }, new RetryPolicy(2, new Backoff(0), new RetryOnException(Throwable::class)));
+                });
+            });
+            same($original, $caught); same(2, $calls); same('recovered', $report->unwrap());
+            ContractAssertions::run(static fn() => same(1, 1));
+        },
+        'caught missing-exception assertions and later errors cannot mask the first failure' => static function (): void {
+            $original = null;
+            $caught = raises(Throwable::class, static function () use (&$original): void {
+                ContractAssertions::run(static function () use (&$original): void {
+                    try { raises(RuntimeException::class, static fn() => null); }
+                    catch (Throwable $error) { $original = $error; }
+                    throw new LogicException('later error');
+                });
+            });
+            same(true, $original instanceof \AssertionError); same($original, $caught);
+            ContractAssertions::run(static fn() => same(null, null));
         },
         'first success and exact result identity' => static function (): void {
             $time = new FakeTime(); $backoff = new Backoff();
@@ -305,5 +388,9 @@ function cases(): array
             same(2, $outer->lastAttempt->attemptNumber); same([1, 1, 1], $backoff->ordinals);
         },
     ];
-    return mergeCases(edgeCases(), lifecycleCases(), timelineCases(), callbackCases(), boundaryCases(), $base);
+    $merged = mergeCases(edgeCases(), lifecycleCases(), timelineCases(), callbackCases(), boundaryCases(), $base);
+    foreach ($merged as $name => $case) {
+        $merged[$name] = static fn() => ContractAssertions::run($case);
+    }
+    return $merged;
 }
