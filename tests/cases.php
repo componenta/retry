@@ -78,7 +78,7 @@ function raises(string $class, callable $call): Throwable
         // never satisfy an expected exception from the library under test.
         ContractAssertions::rethrowFailure();
         if (!$e instanceof $class) {
-            throw $e;
+            ContractAssertions::fail($e);
         }
         same(true, $e instanceof $class);
         return $e;
@@ -185,6 +185,22 @@ function cases(): array
             });
             same(true, $original instanceof \AssertionError); same($original, $caught);
             ContractAssertions::run(static fn() => same(null, null));
+        },
+        'unexpected exception types remain assertion failures after retry recovery' => static function (): void {
+            $time = new FakeTime(); $calls = 0; $report = null;
+            $unexpected = new RuntimeException('Unexpected exception type.');
+            $caught = raises(Throwable::class, static function () use ($time, &$calls, &$report, $unexpected): void {
+                ContractAssertions::run(static function () use ($time, &$calls, &$report, $unexpected): void {
+                    $report = (new RetryExecutor($time, $time))->run(static function () use (&$calls, $unexpected): string {
+                        if (++$calls === 1) {
+                            raises(LogicException::class, static fn() => throw $unexpected);
+                        }
+                        return 'recovered';
+                    }, new RetryPolicy(2, new Backoff(0), new RetryOnException(Throwable::class)));
+                });
+            });
+            same($unexpected, $caught); same(2, $calls); same('recovered', $report->unwrap());
+            ContractAssertions::run(static fn() => same(1, 1));
         },
         'first success and exact result identity' => static function (): void {
             $time = new FakeTime(); $backoff = new Backoff();
