@@ -13,6 +13,9 @@ use RuntimeException;
 use Throwable;
 use UnexpectedValueException;
 
+require_once __DIR__ . '/native-functions.php';
+require_once __DIR__ . '/edge-cases.php';
+
 function same(mixed $expected, mixed $actual): void
 {
     if (class_exists(\PHPUnit\Framework\Assert::class)) {
@@ -68,6 +71,7 @@ final class Backoff implements BackoffInterface
 function cases(): array
 {
     return [
+        ...edgeCases(),
         'first success and exact result identity' => static function (): void {
             $time = new FakeTime(); $backoff = new Backoff();
             $value = new RuntimeException('returned, not thrown');
