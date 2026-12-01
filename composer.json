@@ -1,0 +1,37 @@
+{
+    "name": "componenta/retry",
+    "description": "Bounded synchronous retries with explicit outcome classification and monotonic time budgets",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4",
+        "php-64bit": "*",
+        "componenta/backoff": "^1.0"
+    },
+    "require-dev": {
+        "pestphp/pest": "^4.0",
+        "phpstan/phpstan": "^2.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "Componenta\\Retry\\": "src/"
+        }
+    },
+    "scripts": {
+        "test": "@php vendor/bin/pest --configuration=phpunit.xml.dist",
+        "test:standalone": "@php tests/run.php",
+        "analyse": "@php vendor/bin/phpstan analyse src --level=max --no-progress",
+        "coverage": "@php vendor/bin/pest --configuration=phpunit.xml.dist --coverage --min=95",
+        "mutate": "@php vendor/bin/pest --configuration=phpunit.xml.dist --mutate --everything --min=90",
+        "check": ["@test", "@analyse"]
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {"pestphp/pest-plugin": true}
+    },
+    "extra": {
+        "branch-alias": {"dev-main": "1.0.x-dev"}
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

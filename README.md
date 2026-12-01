@@ -1,0 +1,106 @@
+# Componenta Retry
+
+A small, synchronous retry executor for PHP 8.4+ (64-bit). It composes with [Componenta Backoff](https://github.com/componenta/backoff) instead of implementing another delay algorithm. There is no framework, DI, HTTP client, queue, or persistence dependency.
+
+## Installation status
+
+The library requires `componenta/backoff:^1.0`. A stable Backoff release has not been verified yet. Until that release is published, use a root-only development override; do not treat a successful development installation as evidence of stable registry availability.
+
+```sh
+composer config repositories.backoff vcs https://github.com/componenta/backoff.git
+composer require --no-update 'componenta/backoff:dev-main#45a4a9804fcc399e95cdacc97d1800214fb4a573 as 1.0.0'
+composer install
+```
+
+The commands above are for a checkout of this repository, not a published installation. Once a compatible release is available, remove the temporary override.
+
+## Usage
+
+```php
+use Componenta\Backoff\ExponentialBackoff;
+use Componenta\Backoff\FullJitter;
+use Componenta\Backoff\JitteredBackoff;
+use Componenta\Retry\RetryExecutor;
+use Componenta\Retry\RetryOnException;
+use Componenta\Retry\RetryPolicy;
+
+$policy = new RetryPolicy(
+    maxAttempts: 4,
+    backoff: new JitteredBackoff(new ExponentialBackoff(100, 2_000), new FullJitter(), 2_000),
+    condition: new RetryOnException(TransientException::class),
+    maxElapsedMilliseconds: 5_000,
+);
+
+$result = (new RetryExecutor())->execute(fn () => $client->fetch(), $policy);
+```
+
+`TransientException` and `$client` are application-defined. An explicit exception allowlist is required; the library never silently configures universal retry. `maxAttempts` includes the initial attempt. All delays are nonnegative integer milliseconds, and the first retry uses backoff ordinal 1.
+
+### Result-based retries and reports
+
+```php
+use Componenta\Backoff\FixedBackoff;
+use Componenta\Retry\CallbackCondition;
+use Componenta\Retry\RetryAttempt;
+use Componenta\Retry\RetryExecutor;
+use Componenta\Retry\RetryPolicy;
+use Componenta\Retry\StopReason;
+
+$policy = new RetryPolicy(
+    maxAttempts: 3,
+    backoff: new FixedBackoff(100),
+    condition: new CallbackCondition(
+        static fn (RetryAttempt $attempt): bool =>
+            $attempt->exception === null && $attempt->result === false,
+    ),
+    maxElapsedMilliseconds: 500,
+);
+
+$report = (new RetryExecutor())->run(fn () => $service->poll(), $policy);
+if ($report->reason !== StopReason::ConditionDeclined) {
+    // The condition still requested a retry, but a limit prevented it.
+}
+$result = $report->unwrap();
+```
+
+`run()` reports the final operation outcome and stop reason. `execute()` is equivalent to `run(...)->unwrap()`. A final returned value is returned unchanged even when the policy still requests retry. A final thrown object is rethrown unchanged by `unwrap()`; `run()` exposes it in the report. A returned `Throwable` is still an ordinary value. `null`, `false`, `0` and empty strings have no implicit failure semantics.
+
+## Public API
+
+| Contract | Responsibility |
+| --- | --- |
+| `RetryExecutor::execute(callable, RetryPolicy, ?callable): mixed` | Execute a zero-argument operation and unwrap the final outcome. |
+| `RetryExecutor::run(callable, RetryPolicy, ?callable): RetryReport` | Execute and return final outcome and stop reason. |
+| `RetryPolicy(int, BackoffInterface, RetryConditionInterface, ?int, ?callable)` | Immutable attempt count, backoff, classifier, optional positive elapsed budget and contextual minimum delay. |
+| `RetryConditionInterface::shouldRetry(RetryAttempt): bool` | Decide whether another attempt is desired. |
+| `RetryOnException(string, string...)` | Match explicitly configured Throwable types including subtypes. |
+| `CallbackCondition(callable)` | Classify returned values and thrown exceptions using an application predicate. |
+| `RetryAttempt` | Readonly attempt number, elapsed milliseconds, result, nullable exception; `unwrap()` preserves outcome. |
+| `RetryReport` | Readonly final attempt, reason and total observed elapsed milliseconds. |
+| `SleeperInterface` / `NativeSleeper` | Wait in integer milliseconds; interrupted native sleeps resume. |
+| `MonotonicClockInterface` / `NativeMonotonicClock` | Nonnegative nondecreasing millisecond ticks, independent of civil time. |
+
+Optional `minimumDelay(RetryAttempt): int` is a delay floor: the executor uses the greater of the Backoff value and the floor. HTTP-specific Retry-After parsing and replayability checks belong in the adapter. The optional `beforeWait(RetryAttempt, int): void` hook is invoked only for a candidate that fits the current limits, including zero delay. The budget is checked again afterward, so the hook does not guarantee another invocation. Zero delay skips the sleeper. Exceptions raised by callbacks, delay strategies, clock or sleeper propagate immediately; they are never classified as operation failures.
+
+### Limits and timing
+
+- The first operation always runs once. `maxAttempts >= 1` is mandatory; an optional elapsed budget must be positive.
+- Classify each operation outcome exactly once, including the last. Declined outcomes terminate before evaluating limits. If both count and time are exhausted, the attempt-count stop reason takes precedence.
+- Time includes completed work, classification, strategy evaluation, hook time and waiting, measured at monotonic millisecond tick precision. A candidate delay equal to or above remaining budget is rejected without waiting. The delay is not shortened. Oversleep may also prevent the next invocation.
+- This is a retry-admission budget, **not an execution timeout**. It cannot interrupt running operations, callbacks or sleep. Configure per-operation I/O timeouts at the appropriate boundary. Accepted results may arrive after the budget expires.
+- Negative custom delays, malformed predicate/floor results and negative or backward clock ticks are rejected. Typed return violations and collaborator failures propagate.
+- Counters and timing are invocation-local, including reentrant executions. Injected strategies, closures and result objects are retained by reference; callers own their state. The executor does not keep a history of attempts.
+
+Retry is not a transaction manager or an idempotency guarantee. Do not retry a non-replayable side effect after an ambiguous failure without a stable idempotency key or reconciliation. Avoid nested independent retry loops; choose the layer responsible for retry. A durable queue should reschedule rather than block its worker during long waits.
+
+## Development
+
+```sh
+composer test:standalone
+composer test
+composer analyse
+composer coverage  # requires a coverage driver; target >= 95%
+composer mutate    # requires a coverage driver; target >= 90%
+```
+
+The standalone runner and Pest execute the same named contract cases. Time and sleeps are controlled with test doubles; the suite also uses the actual FixedBackoff strategy. The native sleeper has a small smoke check without wall-clock timing assertions. Coverage and mutation thresholds are targets, not measured claims. See [design specification](docs/design.md) for precise sequencing and acceptance criteria.
