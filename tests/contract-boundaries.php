@@ -252,5 +252,75 @@ function boundaryCases(): array
                 same([1], $backoff->ordinals); same([], $time->sleeps);
             }
         },
+        'clock faults abort at each observed phase with or without a time budget' => static function (): void {
+            foreach ([null, 500] as $budget) {
+                foreach ([false, true] as $withFloor) {
+                    foreach ([false, true] as $withHook) {
+                        $phases = ['start', 'operation1', 'condition1', 'backoff'];
+                        if ($withFloor) { $phases[] = 'floor'; }
+                        if ($withHook) { $phases[] = 'hook'; }
+                        array_push($phases, 'sleep', 'operation2', 'condition2');
+                        // Backoff and floor form one observation boundary when both run.
+                        $observed = $withFloor ? array_diff($phases, ['backoff']) : $phases;
+                        foreach ($observed as $faultPhase) {
+                            foreach ([false, true] as $throwClockError) {
+                                $state = (object) ['phase' => 'start', 'now' => 100, 'events' => ['start']];
+                                $advance = static function (string $phase) use ($state): void {
+                                    $state->phase = $phase;
+                                    $state->now += 10;
+                                    $state->events[] = $phase;
+                                };
+                                $failure = new \LogicException('Clock fault at ' . $faultPhase);
+                                $clock = new class($state, $faultPhase, $throwClockError, $failure) implements \Componenta\Retry\MonotonicClockInterface {
+                                    private ?int $previous = null;
+                                    public function __construct(private \stdClass $state, private string $faultPhase,
+                                        private bool $throwClockError, private \LogicException $failure) {}
+                                    public function nowMilliseconds(): int {
+                                        if ($this->state->phase === $this->faultPhase) {
+                                            if ($this->throwClockError) { throw $this->failure; }
+                                            // Later faults remain above the origin: checking only the
+                                            // start tick is insufficient to detect this regression.
+                                            return ($this->previous ?? 0) - 1;
+                                        }
+                                        return $this->previous = $this->state->now;
+                                    }
+                                };
+                                $backoff = new class($advance) implements \Componenta\Backoff\BackoffInterface {
+                                    public function __construct(private \Closure $advance) {}
+                                    public function delayFor(int $retryOrdinal): int {
+                                        same(1, $retryOrdinal);
+                                        ($this->advance)('backoff');
+                                        return 10;
+                                    }
+                                };
+                                $sleeper = new class($advance) implements \Componenta\Retry\SleeperInterface {
+                                    public function __construct(private \Closure $advance) {}
+                                    public function sleep(int $milliseconds): void {
+                                        same(10, $milliseconds);
+                                        ($this->advance)('sleep');
+                                    }
+                                };
+                                $calls = 0;
+                                $operation = static function () use ($advance, &$calls): never {
+                                    $advance('operation' . ++$calls);
+                                    throw new RuntimeException('Operation failure ' . $calls);
+                                };
+                                $condition = new CallbackCondition(static function (RetryAttempt $attempt) use ($advance): bool {
+                                    $advance('condition' . $attempt->attemptNumber);
+                                    return true;
+                                });
+                                $floor = $withFloor ? static function () use ($advance): int { $advance('floor'); return 0; } : null;
+                                $hook = $withHook ? static function () use ($advance): void { $advance('hook'); } : null;
+                                $policy = new RetryPolicy(2, $backoff, $condition, $budget, $floor);
+                                $error = raises($throwClockError ? \LogicException::class : UnexpectedValueException::class,
+                                    static fn() => (new RetryExecutor($sleeper, $clock))->run($operation, $policy, $hook));
+                                if ($throwClockError) { same($failure, $error); }
+                                same(array_slice($phases, 0, array_search($faultPhase, $phases, true) + 1), $state->events);
+                            }
+                        }
+                    }
+                }
+            }
+        },
     ];
 }
