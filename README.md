@@ -2,18 +2,13 @@
 
 A small, synchronous retry executor for PHP 8.4+ (64-bit). It composes with [Componenta Backoff](https://github.com/componenta/backoff) instead of implementing another delay algorithm. There is no framework, DI, HTTP client, queue, or persistence dependency.
 
-## Installation status
-
-The library requires `componenta/backoff:^1.0`. A stable Backoff release has not been verified yet. Until that release is published, use a root-only development override; do not treat a successful development installation as evidence of stable registry availability.
+## Installation
 
 ```sh
-git clone https://github.com/componenta/backoff.git .ci/backoff
-git -C .ci/backoff checkout --detach 45a4a9804fcc399e95cdacc97d1800214fb4a573
-composer config repositories.backoff '{"type":"path","url":".ci/backoff","options":{"versions":{"componenta/backoff":"1.0.0"},"symlink":false}}'
-composer install
+composer require componenta/retry
 ```
 
-The commands above are for a checkout of this repository, not a published installation. The local path repository reads both source and Composer metadata from the pinned checkout; the explicit version is a development fixture, not evidence of publication. Once a compatible release is available, remove the temporary override.
+Composer installs the compatible 1.x release of Componenta Backoff.
 
 ## Usage
 
@@ -111,6 +106,6 @@ php tests/runner-regression.php
 php tests/run.php --backoff-source=.ci/backoff/src
 ```
 
-The explicit source mode is a test-only bootstrap for Retry and the supplied Backoff source. It does not silently fall back from Composer, download dependencies, or verify package publication, Composer resolution, Pest, static analysis or coverage. CI checks the pinned Backoff commit and runs the source-mode suite before installing Composer dependencies, then runs the regular Composer-based checks.
+The explicit source mode is a test-only bootstrap for Retry and the supplied Backoff source. It does not silently fall back from Composer, download dependencies, or verify package publication, Composer resolution, Pest, static analysis or coverage. CI runs the source-mode suite against the Backoff source installed from its stable Composer archive and runs the regular Composer-based checks.
 
 The standalone runner and Pest execute the same named contract cases. The standalone command also runs an isolated regression probe of its own exit status and diagnostic handling. The runner enables E_ALL independently of php.ini and fails on an unsuppressed diagnostic even if the operation catches the converted exception; bootstrap diagnostics also fail the suite. PHPUnit is configured to fail on warnings, notices, deprecations, risky tests and empty suites. Time and sleeps are controlled with test doubles; the suite also uses the actual FixedBackoff and composed ExponentialBackoff, JitteredBackoff and FullJitter strategies with deterministic random draws. Boundary cases exercise named functions, static and instance methods, invokable objects, by-reference method arguments, all exception allowlist entries, and extreme negative integers. Native calls have a real short smoke check and controlled test-only shims for interrupted sleeps, platform-safe delay splitting, and unavailable clock readings. A closed-form timing oracle independently checks 1,512 configurations. A deterministic absolute-timeline oracle checks another 2,500 variable-cost schedules, asserting complete callback and sleep traces, terminal reasons, original exception identity and elapsed times, including origins near PHP_INT_MAX. The case registry rejects empty suites and duplicate names across case groups. Regression cases cover immediate and deferred reassignment of callback arguments passed by reference, preserving the original result, exception, delay and deadline. CI tests Linux on PHP 8.4/8.5 and Windows on PHP 8.4. Coverage runs on Linux PHP 8.4; mutation testing runs on manual workflow dispatch. Coverage and mutation thresholds are targets, not measured claims. See [design specification](docs/design.md) for precise sequencing and acceptance criteria.

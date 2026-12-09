@@ -20,6 +20,7 @@ final readonly class RetryOnException implements RetryConditionInterface
     {
         $types = [$type, ...array_values($otherTypes)];
         foreach ($types as $candidate) {
+            /** @var string $candidate */
             if (!is_a($candidate, Throwable::class, true)) {
                 throw new InvalidArgumentException('Expected a Throwable type: ' . $candidate);
             }
