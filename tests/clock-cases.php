@@ -218,6 +218,43 @@ function clockCases(): array
             same(8, $report->elapsedMilliseconds);
             same(StopReason::ConditionDeclined, $report->reason);
         },
+        'an integer to float clock transition cannot admit a retry one nanosecond early' => static function (): void {
+            foreach ([0, 0.25] as $origin) {
+                $time = new class($origin) implements MonotonicClockInterface, SleeperInterface {
+                    public array $requests = [];
+                    public int|float $now;
+                    public function __construct(int|float $origin) { $this->now = $origin; }
+                    public function nowNanoseconds(): int|float { return $this->now; }
+                    public function sleepMicroseconds(int $microseconds): void
+                    {
+                        $this->requests[] = $microseconds;
+                        $this->now = match (count($this->requests)) {
+                            1 => PHP_INT_MAX + 1.0,
+                            2 => (PHP_INT_MAX + 1.0) + 2048.0,
+                            default => throw new RuntimeException('Unexpected additional wait.'),
+                        };
+                    }
+                };
+                $starts = [];
+                $report = (new RetryExecutor($time, new BoundedClock($time)))->run(
+                    static function () use ($time, &$starts): int {
+                        $starts[] = $time->now;
+                        if (count($starts) === 1) {
+                            $time->now = PHP_INT_MAX - 999_998;
+                        }
+                        return count($starts);
+                    },
+                    new RetryPolicy(2, new Backoff(1), new CallbackCondition(static fn(RetryAttempt $attempt): bool => $attempt->attemptNumber === 1)),
+                );
+                // The first wait advances 999999 ns, not the 1000448 ns
+                // produced by subtracting an int from a rounded binary64 tick.
+                // The remaining nanosecond requires a one-microsecond request.
+                same([1000, 1], $time->requests);
+                same([$origin, (PHP_INT_MAX + 1.0) + 2048.0], $starts);
+                same(2, $report->unwrap());
+                same(StopReason::ConditionDeclined, $report->reason);
+            }
+        },
         'invalid shared clock readings stop admission before any operation' => static function (): void {
             foreach ([-1, -0.5, INF, NAN] as $reading) {
                 $clock = new class($reading) implements MonotonicClockInterface {
