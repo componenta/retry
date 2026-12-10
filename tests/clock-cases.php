@@ -164,6 +164,60 @@ function clockCases(): array
                 }, $policy));
             same(0, $classified);
         },
+        'represented floating nanoseconds are converted to exact whole milliseconds even above the native integer range' => static function (): void {
+            // Expected values are exact integer quotients of the represented
+            // binary64 numerators, independently evaluated with integer arithmetic.
+            foreach ([
+                [17_823_238_118_530_998_272.0, 17_823_238_118_530],
+                [21_634_788_409_040_193_978_368.0, 21_634_788_409_040_193],
+                [1_046_646_345_503_660_218_253_312.0, 1_046_646_345_503_660_218],
+                [9_223_372_036_854_774_734_258_176.0, 9_223_372_036_854_774_734],
+            ] as [$reading, $expected]) {
+                $clock = new class implements MonotonicClockInterface {
+                    public int|float $now = 0;
+                    public function nowNanoseconds(): int|float { return $this->now; }
+                };
+                $calls = 0;
+                $report = (new RetryExecutor(clock: $clock))->run(
+                    static function () use ($clock, $reading, &$calls): int { $clock->now = $reading; return ++$calls; },
+                    new RetryPolicy(2, new Backoff(0), new CallbackCondition(static fn(RetryAttempt $attempt): bool => $attempt->attemptNumber === 1), $expected + 1),
+                );
+                same(2, $calls);
+                same(2, $report->unwrap());
+                same($expected, $report->elapsedMilliseconds);
+                same($expected, $report->lastAttempt->elapsedMilliseconds);
+                same(StopReason::ConditionDeclined, $report->reason);
+            }
+        },
+        'a partial wait in the last available millisecond still completes its approved delay' => static function (): void {
+            $clock = new ManualMonotonicClock();
+            $sleeper = new class($clock) implements SleeperInterface {
+                public array $requests = [];
+                public function __construct(private ManualMonotonicClock $clock) {}
+                public function sleepMicroseconds(int $microseconds): void
+                {
+                    $this->requests[] = $microseconds;
+                    if (count($this->requests) > 2 || $microseconds <= 0) {
+                        throw new RuntimeException('Unexpected wait request.');
+                    }
+                    $this->clock->advance(count($this->requests) === 1 ? 2_750_000 : $microseconds * 1000);
+                }
+            };
+            $starts = [];
+            $report = (new RetryExecutor($sleeper, $clock))->run(
+                static function () use ($clock, &$starts): int {
+                    $starts[] = $clock->nowNanoseconds();
+                    if (count($starts) === 1) { $clock->advance(5_500_000); }
+                    return count($starts);
+                },
+                new RetryPolicy(2, new Backoff(3), new CallbackCondition(static fn(RetryAttempt $attempt): bool => $attempt->attemptNumber === 1), 9),
+            );
+            same([3000, 250], $sleeper->requests);
+            same([0, 8_500_000], $starts);
+            same(2, $report->unwrap());
+            same(8, $report->elapsedMilliseconds);
+            same(StopReason::ConditionDeclined, $report->reason);
+        },
         'invalid shared clock readings stop admission before any operation' => static function (): void {
             foreach ([-1, -0.5, INF, NAN] as $reading) {
                 $clock = new class($reading) implements MonotonicClockInterface {
