@@ -142,11 +142,17 @@ final readonly class RetryExecutor
         if (is_int($nanoseconds) || $nanoseconds < (float) PHP_INT_MAX) {
             return intdiv((int) $nanoseconds, 1_000_000);
         }
-        $milliseconds = floor($nanoseconds / 1_000_000);
-        if ($milliseconds >= (float) PHP_INT_MAX) {
+        // Beyond the native integer range, every finite binary64 reading
+        // is integral. Do not divide the entire value in floating point:
+        // rounding can move the result across a millisecond boundary.
+        // The exclusive limit and block size are exactly representable.
+        if ($nanoseconds >= (PHP_INT_MAX + 1.0) * 1_000_000) {
             throw new OverflowException('Elapsed time exceeds the integer millisecond report range.');
         }
-        return (int) $milliseconds;
+        $block = 4_294_967_296_000_000.0; // 2^32 milliseconds in nanoseconds.
+        $remainder = fmod($nanoseconds, $block);
+        $high = (int) (($nanoseconds - $remainder) / $block);
+        return ($high << 32) + intdiv((int) $remainder, 1_000_000);
     }
 
     private function fits(?int $budget, int $elapsed, int $delay): bool

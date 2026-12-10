@@ -32,6 +32,9 @@ jobs:
         run: php tests/run.php --backoff-source=vendor/componenta/backoff/src --clock-source=vendor/componenta/clock/src
       - run: composer test:standalone
       - run: composer check
+      - name: Verify elapsed reports with an independent integer oracle
+        if: runner.os == 'Linux'
+        run: python3 tests/oracle/verify-elapsed.py
       - if: matrix.coverage == 'pcov'
         run: composer coverage
       - if: matrix.coverage == 'pcov' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refactor/unify-retry-clock')
