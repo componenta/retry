@@ -65,40 +65,49 @@ CASES;
     check($code !== 0 && str_contains($stderr, 'bootstrap probe') && !str_contains($stdout, 'PASS '),
         'Caught bootstrap diagnostic did not abort the suite.');
     // Explicit source mode must neither load Composer nor conceal an invalid path.
-    check(mkdir($root . '/src') && mkdir($root . '/backoff source'), 'Cannot create source fixtures.');
+    check(mkdir($root . '/src') && mkdir($root . '/backoff source') && mkdir($root . '/clock source'), 'Cannot create source fixtures.');
     check(file_put_contents($root . '/vendor/autoload.php', '<?php throw new RuntimeException("unexpected Composer bootstrap");') !== false,
         'Cannot write Composer exclusion fixture.');
     check(file_put_contents($root . '/src/RunnerProbe.php', '<?php namespace Componenta\\Retry; final class RunnerProbe {}') !== false,
         'Cannot write Retry source fixture.');
     check(file_put_contents($root . '/backoff source/BackoffInterface.php', '<?php namespace Componenta\\Backoff; interface BackoffInterface {}') !== false,
         'Cannot write Backoff source fixture.');
+    check(file_put_contents($root . '/clock source/MonotonicClockInterface.php', '<?php namespace Componenta\\Clock; interface MonotonicClockInterface {}') !== false,
+        'Cannot write Clock source fixture.');
     $sourceCases = <<<'CASES'
 <?php
 namespace Componenta\Retry\Tests;
 function cases(): array
 {
     return ['explicit source bootstrap' => static function (): void {
-        if (!class_exists(\Componenta\Retry\RunnerProbe::class) || !interface_exists(\Componenta\Backoff\BackoffInterface::class)) {
-            throw new \RuntimeException('Expected both source namespaces.');
+        if (!class_exists(\Componenta\Retry\RunnerProbe::class) || !interface_exists(\Componenta\Backoff\BackoffInterface::class) || !interface_exists(\Componenta\Clock\MonotonicClockInterface::class)) {
+            throw new \RuntimeException('Expected all three source namespaces.');
         }
     }];
 }
 CASES;
     check(file_put_contents($root . '/tests/cases.php', $sourceCases) !== false, 'Cannot write source test fixture.');
-    [$code, $stdout, $stderr] = executeRunner($root, '--backoff-source=backoff source');
+    [$code, $stdout, $stderr] = executeRunner($root, '--backoff-source=backoff source', '--clock-source=clock source');
     check($code === 0 && str_contains($stdout, 'PASS explicit source bootstrap') && $stderr === '',
         'Source bootstrap failed: ' . $stdout . $stderr);
-    foreach (['--backoff-source=', '--backoff-source=missing', '--unknown'] as $argument) {
-        [$code, $stdout, $stderr] = executeRunner($root, $argument);
+    foreach ([
+        ['--backoff-source=', '--clock-source=clock source'],
+        ['--backoff-source=missing', '--clock-source=clock source'],
+        ['--backoff-source=backoff source', '--clock-source='],
+        ['--backoff-source=backoff source', '--clock-source=missing'],
+        ['--backoff-source=backoff source'],
+        ['--unknown'],
+    ] as $arguments) {
+        [$code, $stdout, $stderr] = executeRunner($root, ...$arguments);
         check($code !== 0 && !str_contains($stdout, 'PASS ') && !str_contains($stderr, 'unexpected Composer bootstrap'),
-            'Invalid source argument did not fail before loading dependencies: ' . $argument);
+            'Invalid source argument did not fail before loading dependencies: ' . implode(' ', $arguments));
     }
     echo "Standalone runner regression checks passed.\n";
 } finally {
-    foreach (['/tests/run.php', '/tests/cases.php', '/vendor/autoload.php', '/src/RunnerProbe.php', '/backoff source/BackoffInterface.php'] as $path) {
+    foreach (['/tests/run.php', '/tests/cases.php', '/vendor/autoload.php', '/src/RunnerProbe.php', '/backoff source/BackoffInterface.php', '/clock source/MonotonicClockInterface.php'] as $path) {
         if (is_file($root . $path)) { unlink($root . $path); }
     }
-    foreach (['/src', '/backoff source'] as $directory) {
+    foreach (['/src', '/backoff source', '/clock source'] as $directory) {
         if (is_dir($root . $directory)) { rmdir($root . $directory); }
     }
     rmdir($root . '/tests');

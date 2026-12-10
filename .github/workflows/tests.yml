@@ -29,7 +29,7 @@ jobs:
           tools: composer:v2
       - run: composer update --prefer-dist --no-interaction --no-progress
       - name: Check standalone source bootstrap
-        run: php tests/run.php --backoff-source=vendor/componenta/backoff/src
+        run: php tests/run.php --backoff-source=vendor/componenta/backoff/src --clock-source=vendor/componenta/clock/src
       - run: composer test:standalone
       - run: composer check
       - if: matrix.coverage == 'pcov'

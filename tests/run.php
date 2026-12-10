@@ -19,14 +19,23 @@ set_error_handler(static function (int $severity, string $message, string $file,
 $root = dirname(__DIR__);
 if ($argc === 1) {
     require $root . '/vendor/autoload.php';
-} elseif ($argc === 2 && str_starts_with($argv[1], '--backoff-source=')) {
+} elseif ($argc === 3 && str_starts_with($argv[1], '--backoff-source=') && str_starts_with($argv[2], '--clock-source=')) {
     // Explicit, test-only source mode. Do not silently fall back from Composer.
-    $source = substr($argv[1], strlen('--backoff-source='));
-    $backoff = $source === '' ? false : realpath($source);
+    $backoffSource = substr($argv[1], strlen('--backoff-source='));
+    $clockSource = substr($argv[2], strlen('--clock-source='));
+    $backoff = $backoffSource === '' ? false : realpath($backoffSource);
+    $clock = $clockSource === '' ? false : realpath($clockSource);
     if ($backoff === false || !is_file($backoff . '/BackoffInterface.php')) {
         throw new InvalidArgumentException('Expected an existing Backoff src directory.');
     }
-    $prefixes = ['Componenta\\Retry\\' => $root . '/src', 'Componenta\\Backoff\\' => $backoff];
+    if ($clock === false || !is_file($clock . '/MonotonicClockInterface.php')) {
+        throw new InvalidArgumentException('Expected an existing Clock src directory.');
+    }
+    $prefixes = [
+        'Componenta\\Retry\\' => $root . '/src',
+        'Componenta\\Backoff\\' => $backoff,
+        'Componenta\\Clock\\' => $clock,
+    ];
     spl_autoload_register(static function (string $class) use ($prefixes): void {
         foreach ($prefixes as $prefix => $directory) {
             if (str_starts_with($class, $prefix)) {
@@ -37,7 +46,7 @@ if ($argc === 1) {
         }
     });
 } else {
-    throw new InvalidArgumentException('Usage: php tests/run.php [--backoff-source=/path/to/backoff/src]');
+    throw new InvalidArgumentException('Usage: php tests/run.php [--backoff-source=/path/to/backoff/src --clock-source=/path/to/clock/src]');
 }
 require __DIR__ . '/cases.php';
 $cases = Componenta\Retry\Tests\cases();
