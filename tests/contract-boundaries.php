@@ -55,7 +55,8 @@ function boundaryCases(): array
         },
         'every configured exception type is validated eagerly' => static function (): void {
             foreach ([\stdClass::class, 'Componenta\\Retry\\Tests\\MissingException'] as $invalid) {
-                raises(InvalidArgumentException::class, static fn() => new RetryOnException(RuntimeException::class, $invalid));
+                $failure = raises(InvalidArgumentException::class, static fn() => new RetryOnException(RuntimeException::class, $invalid));
+                same('Expected a Throwable type: ' . $invalid, $failure->getMessage());
                 raises(InvalidArgumentException::class, static fn() => new RetryOnException(RuntimeException::class, \LogicException::class, $invalid));
             }
             $condition = new RetryOnException(RuntimeException::class, \LogicException::class);

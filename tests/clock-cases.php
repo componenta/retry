@@ -94,6 +94,76 @@ function clockCases(): array
                 static function () use ($clock): bool { $clock->now = 1.0e26; return false; }, $policy));
             same(0, $classified);
         },
+        'an interrupted wait after handler work credits only elapsed wait and rounds the final microsecond upward' => static function (): void {
+            foreach ([2_999_999, 2_998_999.5, 2_999_000.5] as $partial) {
+                $time = new class($partial) implements MonotonicClockInterface, SleeperInterface {
+                    public int|float $now = 0;
+                    public array $requests = [];
+                    public function __construct(private int|float $partial) {}
+                    public function nowNanoseconds(): int|float { return $this->now; }
+                    public function sleepMicroseconds(int $microseconds): void {
+                        $this->requests[] = $microseconds;
+                        if ($microseconds <= 0 || count($this->requests) > 2) {
+                            throw new RuntimeException('Invalid remaining wait or no progress.');
+                        }
+                        $this->now += count($this->requests) === 1 ? $this->partial : $microseconds * 1000;
+                    }
+                };
+                $starts = [];
+                $report = (new RetryExecutor($time, $time))->run(
+                    static function () use ($time, &$starts): int {
+                        $starts[] = $time->now;
+                        $time->now += 5_000_000;
+                        return count($starts);
+                    },
+                    new RetryPolicy(2, new Backoff(3), new CallbackCondition(static fn(RetryAttempt $attempt): bool => $attempt->attemptNumber === 1), 9),
+                );
+                $expected = match ($partial) {
+                    2_999_999 => [[3000, 1], 8_000_999],
+                    2_998_999.5 => [[3000, 2], 8_000_999.5],
+                    2_999_000.5 => [[3000, 1], 8_000_000.5],
+                };
+                same($expected[0], $time->requests);
+                same([0, $expected[1]], $starts);
+                same(2, $report->unwrap());
+                same(13, $report->elapsedMilliseconds);
+                same(StopReason::ConditionDeclined, $report->reason);
+            }
+        },
+        'large exact and floating elapsed samples report whole milliseconds without narrowing or rounding up' => static function (): void {
+            foreach ([
+                [9_007_199_254_999_999, 9_007_199_254],
+                [9_223_372_036_854_775_808.0, 9_223_372_036_854],
+            ] as [$reading, $expected]) {
+                $clock = new class implements MonotonicClockInterface {
+                    public int|float $now = 0;
+                    public function nowNanoseconds(): int|float { return $this->now; }
+                };
+                $report = (new RetryExecutor(clock: $clock))->run(
+                    static function () use ($clock, $reading): string { $clock->now = $reading; return 'ok'; },
+                    new RetryPolicy(1, new Backoff(0), new CallbackCondition(static fn() => false)),
+                );
+                same('ok', $report->unwrap());
+                same($expected, $report->elapsedMilliseconds);
+                same($expected, $report->lastAttempt->elapsedMilliseconds);
+            }
+        },
+        'a floating duration at the exclusive integer report limit is rejected' => static function (): void {
+            $clock = new class implements MonotonicClockInterface {
+                public int|float $now = 0;
+                public function nowNanoseconds(): int|float { return $this->now; }
+            };
+            $classified = 0;
+            $policy = new RetryPolicy(2, new Backoff(0), new CallbackCondition(static function () use (&$classified): bool {
+                ++$classified; return true;
+            }));
+            raises(OverflowException::class, static fn() => (new RetryExecutor(clock: $clock))->run(
+                static function () use ($clock): bool {
+                    $clock->now = 9_223_372_036_854_775_808_000_000.0;
+                    return false;
+                }, $policy));
+            same(0, $classified);
+        },
         'invalid shared clock readings stop admission before any operation' => static function (): void {
             foreach ([-1, -0.5, INF, NAN] as $reading) {
                 $clock = new class($reading) implements MonotonicClockInterface {
