@@ -28,7 +28,7 @@ final readonly class RetryExecutor
      */
     public function execute(callable $operation, RetryPolicy $policy, ?callable $beforeWait = null): mixed
     {
-        return $this->run($operation, $policy, $beforeWait)->unwrap();
+        return $this->invoke($operation, $policy, $beforeWait, false)->unwrap();
     }
 
     /**
@@ -38,6 +38,17 @@ final readonly class RetryExecutor
      * @return RetryReport<T>
      */
     public function run(callable $operation, RetryPolicy $policy, ?callable $beforeWait = null): RetryReport
+    {
+        return $this->invoke($operation, $policy, $beforeWait, true);
+    }
+
+    /**
+     * @template T
+     * @param callable(): T $operation
+     * @param (callable(RetryAttempt<mixed>, int): void)|null $beforeWait
+     * @return ($report is true ? RetryReport<T> : RetryAttempt<T>)
+     */
+    private function invoke(callable $operation, RetryPolicy $policy, ?callable $beforeWait, bool $report): RetryReport|RetryAttempt
     {
         $timer = new Stopwatch($this->clock);
         $number = 1;
@@ -57,13 +68,13 @@ final readonly class RetryExecutor
             $retry = $policy->condition->shouldRetry($attempt);
             $elapsed = self::milliseconds($timer->elapsedNanoseconds());
             if (!$retry) {
-                return new RetryReport($attempt, StopReason::ConditionDeclined, $elapsed);
+                return $report ? new RetryReport($attempt, StopReason::ConditionDeclined, $elapsed) : $attempt;
             }
             if ($number === $policy->maxAttempts) {
-                return new RetryReport($attempt, StopReason::AttemptsExhausted, $elapsed);
+                return $report ? new RetryReport($attempt, StopReason::AttemptsExhausted, $elapsed) : $attempt;
             }
-            if (!$this->fits($budget, $elapsed, 0)) {
-                return new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed);
+            if ($budget !== null && $elapsed >= $budget) {
+                return $report ? new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed) : $attempt;
             }
 
             $delay = $policy->backoff->delayFor($number);
@@ -83,7 +94,7 @@ final readonly class RetryExecutor
             $sample = $timer->elapsedNanoseconds();
             $elapsed = self::milliseconds($sample);
             if (!$this->fits($budget, $elapsed, $delay)) {
-                return new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed);
+                return $report ? new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed) : $attempt;
             }
 
             if ($beforeWait !== null) {
@@ -92,14 +103,14 @@ final readonly class RetryExecutor
                 $sample = $timer->elapsedNanoseconds();
                 $elapsed = self::milliseconds($sample);
                 if (!$this->fits($budget, $elapsed, $delay)) {
-                    return new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed);
+                    return $report ? new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed) : $attempt;
                 }
             }
             $elapsed = $delay > 0
                 ? $this->wait($timer, $sample, $delay, $budget)
                 : self::milliseconds($timer->elapsedNanoseconds());
-            if (!$this->fits($budget, $elapsed, 0)) {
-                return new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed);
+            if ($budget !== null && $elapsed >= $budget) {
+                return $report ? new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed) : $attempt;
             }
             // Admission is committed at the last budget check. Preserve the last
             // outcome until then, but release our references before the next call.
@@ -125,7 +136,7 @@ final readonly class RetryExecutor
             $this->sleeper->sleepMicroseconds($microseconds);
             $sample = $timer->elapsedNanoseconds();
             $elapsed = self::milliseconds($sample);
-            if (!$this->fits($budget, $elapsed, 0)) {
+            if ($budget !== null && $elapsed >= $budget) {
                 return $elapsed;
             }
             $waited = $sample - $started;
@@ -157,6 +168,6 @@ final readonly class RetryExecutor
 
     private function fits(?int $budget, int $elapsed, int $delay): bool
     {
-        return $budget === null || ($elapsed < $budget && $delay < $budget - $elapsed);
+        return $budget === null || $delay < $budget - $elapsed;
     }
 }

@@ -148,6 +148,55 @@ function boundaryCases(): array
                 same(2, $calls); same([[1, $first, 4]], $events); same([4], $time->sleeps);
             }
         },
+        'execute and run unwrap preserve identical traces and terminal values in every stop phase' => static function (): void {
+            foreach (['declined', 'attempts', 'expired', 'backoff', 'observer', 'oversleep', 'failure'] as $scenario) {
+                $failure = new RuntimeException('original operation failure');
+                $value = new \stdClass();
+                $run = static function (bool $report) use ($scenario, $failure, $value): array {
+                    $time = new FakeTime();
+                    $events = [];
+                    $calls = 0;
+                    $backoff = new class($time, $scenario) implements \Componenta\Backoff\BackoffInterface {
+                        public array $ordinals = [];
+                        public function __construct(private FakeTime $time, private string $scenario) {}
+                        public function delayFor(int $retryOrdinal): int
+                        {
+                            $this->ordinals[] = $retryOrdinal;
+                            if ($this->scenario === 'backoff') { $this->time->now += 9; }
+                            return 3;
+                        }
+                    };
+                    if ($scenario === 'oversleep') { $time->oversleep = 10; }
+                    $condition = new CallbackCondition(static function (RetryAttempt $attempt) use (&$events, $scenario): bool {
+                        $events[] = ['classify', $attempt->attemptNumber, $attempt->elapsedMilliseconds, $attempt->result, $attempt->exception];
+                        return $scenario !== 'declined';
+                    });
+                    $policy = new RetryPolicy($scenario === 'attempts' ? 1 : 2, $backoff, $condition, 10);
+                    $operation = static function () use ($time, &$events, &$calls, $scenario, $failure, $value): mixed {
+                        $events[] = ['operation', ++$calls, $time->now];
+                        $time->now += $scenario === 'expired' ? 10 : 1;
+                        if ($scenario === 'failure') { throw $failure; }
+                        return $value;
+                    };
+                    $observer = static function (RetryAttempt $attempt, int $delay) use ($time, &$events, $scenario): void {
+                        $events[] = ['wait', $attempt->attemptNumber, $delay];
+                        if ($scenario === 'observer') { $time->now += 6; }
+                    };
+                    $executor = new RetryExecutor($time, $time);
+                    try {
+                        $result = $report ? $executor->run($operation, $policy, $observer)->unwrap() : $executor->execute($operation, $policy, $observer);
+                    } catch (RuntimeException $error) {
+                        $result = $error;
+                    }
+                    return [$result, $events, $backoff->ordinals, $time->sleeps, $time->now, $calls];
+                };
+                $reference = $run(true);
+                $actual = $run(false);
+                same($reference, $actual);
+                same($scenario === 'failure' ? $failure : $value, $actual[0]);
+                same($scenario === 'failure' ? 2 : 1, $actual[5]);
+            }
+        },
         'maximum integral nanosecond interval preserves exact millisecond reports and budget arithmetic' => static function (): void {
             $time = new FakeTime(); $calls = 0;
             $maximum = intdiv(PHP_INT_MAX, 1_000_000);
