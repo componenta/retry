@@ -22,7 +22,7 @@ function timelineCases(): array
                 $acceptAt = $random->getInt(1, $limit + 1);
                 $budget = $sample % 9 === 0 ? null : $random->getInt(1, 45);
                 // Offsets near the integer maximum exercise subtraction, not addition of a deadline.
-                $origin = $sample % 7 === 0 ? PHP_INT_MAX - 1000 : $random->getInt(0, 1000);
+                $origin = $sample % 7 === 0 ? intdiv(PHP_INT_MAX, 1_000_000) - 1000 : $random->getInt(0, 1000);
                 $schedule = [];
                 $timeline = [];
                 $start = 0;
@@ -90,11 +90,12 @@ function timelineCases(): array
                         return $this->schedule[$retryOrdinal]['base'];
                     }
                 };
-                $sleeper = new class($time, $trace) implements \Componenta\Retry\SleeperInterface {
+                $sleeper = new class($time, $trace) implements \Componenta\Clock\SleeperInterface {
                     public function __construct(private FakeTime $time, private \ArrayObject $trace) {}
-                    public function sleep(int $milliseconds): void {
-                        $this->trace[] = ['sleep', $milliseconds];
-                        $this->time->sleep($milliseconds);
+                    public function sleepMicroseconds(int $microseconds): void {
+                        same(0, $microseconds % 1000);
+                        $this->trace[] = ['sleep', intdiv($microseconds, 1000)];
+                        $this->time->sleepMicroseconds($microseconds);
                     }
                 };
                 $condition = new CallbackCondition(static function (RetryAttempt $attempt) use ($time, $origin, $schedule, $acceptAt, $trace): bool {

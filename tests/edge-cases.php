@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace Componenta\Retry\Tests;
 
 use Componenta\Backoff\BackoffInterface;
-use Componenta\Retry\{CallbackCondition, MonotonicClockInterface, NativeMonotonicClock, NativeSleeper, RetryAttempt, RetryExecutor, RetryOnException, RetryPolicy, StopReason};
+use Componenta\Clock\MonotonicClockInterface;
+use Componenta\Retry\{CallbackCondition, RetryAttempt, RetryExecutor, RetryOnException, RetryPolicy, StopReason};
 use LogicException;
 use RuntimeException;
 
@@ -13,82 +14,6 @@ use RuntimeException;
 function edgeCases(): array
 {
     return [
-        'native long sleeps stay inside platform microsecond limits' => static function (): void {
-            $calls = [];
-            NativeCalls::$sleep = static function (int $seconds, int $nanoseconds) use (&$calls): bool {
-                $calls[] = [$seconds, $nanoseconds];
-                // Reject requests which would exceed the unsigned 32-bit microsecond
-                // argument in PHP 8.4's Windows nanosleep implementation.
-                same(true, $seconds * 1_000_000 + intdiv($nanoseconds, 1000) <= 4_294_967_295);
-                return true;
-            };
-            try {
-                $sleeper = new NativeSleeper();
-                $sleeper->sleep(0);
-                same([], $calls);
-                $sleeper->sleep(7_200_001);
-                same(true, count($calls) > 1);
-                same(7_200_001, array_sum(array_map(
-                    static fn(array $call): int => $call[0] * 1000 + intdiv($call[1], 1_000_000), $calls)));
-                $calls = [];
-                $sleeper->sleep(1234);
-                same([[1, 234_000_000]], $calls);
-            } finally {
-                NativeCalls::$sleep = null;
-            }
-        },
-        'native sleep resumes interruptions within the same chunk' => static function (): void {
-            $calls = [];
-            $responses = [['seconds' => 3, 'nanoseconds' => 999_999_999], ['seconds' => 0, 'nanoseconds' => 1]];
-            NativeCalls::$sleep = static function (int $seconds, int $nanoseconds) use (&$calls, &$responses): array|bool {
-                $calls[] = [$seconds, $nanoseconds];
-                return array_shift($responses) ?? true;
-            };
-            try {
-                (new NativeSleeper())->sleep(7_200_001);
-                same([[4, 0], [0, 1000]], array_slice($calls, 1, 2));
-                same(7_200_001, array_sum(array_map(static fn(array $call): int =>
-                    $call[0] * 1000 + intdiv($call[1], 1_000_000), [$calls[0], ...array_slice($calls, 3)])));
-                same([], $responses);
-            } finally {
-                NativeCalls::$sleep = null;
-            }
-        },
-        'native sleep failure stops before another chunk' => static function (): void {
-            $calls = [];
-            NativeCalls::$sleep = static function (int $seconds, int $nanoseconds) use (&$calls): bool {
-                $calls[] = [$seconds, $nanoseconds];
-                return false;
-            };
-            try {
-                $error = raises(RuntimeException::class, static fn() => (new NativeSleeper())->sleep(PHP_INT_MAX));
-                same('Native sleep failed.', $error->getMessage());
-                same(1, count($calls));
-                same(true, $calls[0][0] * 1_000_000 + intdiv($calls[0][1], 1000) <= 4_294_967_295);
-            } finally {
-                NativeCalls::$sleep = null;
-            }
-        },
-        'native clock uses integer nanoseconds and rejects unavailable ticks' => static function (): void {
-            $clock = new NativeMonotonicClock();
-            try {
-                foreach ([false, -1, 0.5] as $invalid) {
-                    NativeCalls::$clock = static fn(bool $numeric) => $invalid;
-                    raises(RuntimeException::class, $clock->nowMilliseconds(...));
-                }
-                NativeCalls::$clock = static function (bool $numeric): int {
-                    same(true, $numeric);
-                    return PHP_INT_MAX;
-                };
-                same(intdiv(PHP_INT_MAX, 1_000_000), $clock->nowMilliseconds());
-                foreach ([0, 999_999] as $tick) {
-                    NativeCalls::$clock = static fn(bool $numeric): int => $tick;
-                    same(0, $clock->nowMilliseconds());
-                }
-            } finally {
-                NativeCalls::$clock = null;
-            }
-        },
         'retry boundary permits one remaining millisecond but not equality' => static function (): void {
             foreach ([4, 5, 6] as $delay) {
                 $time = new FakeTime(); $calls = 0; $snapshots = [];
@@ -126,7 +51,7 @@ function edgeCases(): array
                 $error = new LogicException(); $clock = new class($failOn, $error) implements MonotonicClockInterface {
                     public int $calls = 0;
                     public function __construct(private int $failOn, private LogicException $error) {}
-                    public function nowMilliseconds(): int {
+                    public function nowNanoseconds(): int {
                         if (++$this->calls === $this->failOn) { throw $this->error; }
                         return 0;
                     }

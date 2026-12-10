@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 namespace Componenta\Retry\Tests;
 
-use Componenta\Retry\{CallbackCondition, RetryAttempt, RetryExecutor, RetryOnException, RetryPolicy, SleeperInterface, StopReason};
+use Componenta\Clock\{SleeperInterface};
+use Componenta\Retry\{CallbackCondition, RetryAttempt, RetryExecutor, RetryOnException, RetryPolicy, StopReason};
 use RuntimeException;
 
 /** @return array<string, \Closure(): void> */
@@ -72,10 +73,10 @@ function callbackCases(): array
             $time = new FakeTime(); $references = new \stdClass(); $value = new \stdClass();
             $sleeper = new class($time, $references) implements SleeperInterface {
                 public function __construct(private FakeTime $time, private \stdClass $references) {}
-                public function sleep(int $milliseconds): void {
+                public function sleepMicroseconds(int $microseconds): void {
                     $this->references->attempt = RetryAttempt::returned(99, 0, false);
                     $this->references->delay = -1;
-                    $this->time->sleep($milliseconds);
+                    $this->time->sleepMicroseconds($microseconds);
                 }
             };
             $time->oversleep = 10;

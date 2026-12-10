@@ -6,15 +6,16 @@ namespace Componenta\Retry\Tests;
 
 use Componenta\Backoff\BackoffInterface;
 use Componenta\Backoff\FixedBackoff;
-use Componenta\Retry\{CallbackCondition, MonotonicClockInterface, NativeMonotonicClock, NativeSleeper, RetryAttempt, RetryExecutor, RetryOnException, RetryPolicy, SleeperInterface, StopReason};
+use Componenta\Clock\{MonotonicClockInterface, SleeperInterface};
+use Componenta\Retry\{CallbackCondition, RetryAttempt, RetryExecutor, RetryOnException, RetryPolicy, StopReason};
 use InvalidArgumentException;
 use LogicException;
 use RuntimeException;
 use Throwable;
 use UnexpectedValueException;
 
-require_once __DIR__ . '/native-functions.php';
 require_once __DIR__ . '/edge-cases.php';
+require_once __DIR__ . '/clock-cases.php';
 require_once __DIR__ . '/lifecycle-cases.php';
 require_once __DIR__ . '/timeline-cases.php';
 require_once __DIR__ . '/callback-cases.php';
@@ -94,9 +95,11 @@ final class FakeTime implements MonotonicClockInterface, SleeperInterface
     /** @var list<int> */
     public array $sleeps = [];
 
-    public function nowMilliseconds(): int { return $this->now; }
-    public function sleep(int $milliseconds): void
+    public function nowNanoseconds(): int|float { return $this->now * 1_000_000; }
+    public function sleepMicroseconds(int $microseconds): void
     {
+        same(0, $microseconds % 1000);
+        $milliseconds = intdiv($microseconds, 1000);
         $this->sleeps[] = $milliseconds;
         $this->now += $milliseconds + $this->oversleep;
     }
@@ -320,7 +323,7 @@ function cases(): array
         },
         'clock must not go backwards' => static function (): void {
             $time = new FakeTime(); $time->now = 10;
-            raises(UnexpectedValueException::class, static fn() => (new RetryExecutor($time, $time))->run(
+            raises(RuntimeException::class, static fn() => (new RetryExecutor($time, $time))->run(
                 static function () use ($time): bool { $time->now = 9; return false; },
                 new RetryPolicy(2, new Backoff(), new CallbackCondition(static fn() => true))));
         },
@@ -344,14 +347,8 @@ function cases(): array
                 new RetryPolicy(2, new Backoff(), $condition, null, static fn() => -1)));
             same([], $time->sleeps);
         },
-        'native clock and sleeper boundaries' => static function (): void {
-            $clock = new NativeMonotonicClock(); $first = $clock->nowMilliseconds();
-            same(true, $first >= 0); same(true, $clock->nowMilliseconds() >= $first);
-            $sleeper = new NativeSleeper(); $sleeper->sleep(0); $sleeper->sleep(1);
-            raises(InvalidArgumentException::class, static fn() => $sleeper->sleep(-1));
-        },
         'maximum delay arithmetic stays integral' => static function (): void {
-            $time = new FakeTime(); $time->now = PHP_INT_MAX - 100;
+            $time = new FakeTime(); $time->now = intdiv(PHP_INT_MAX, 1_000_000) - 100;
             $report = (new RetryExecutor($time, $time))->run(static fn() => false,
                 new RetryPolicy(PHP_INT_MAX, new Backoff(PHP_INT_MAX), new CallbackCondition(static fn() => true), PHP_INT_MAX));
             same(StopReason::TimeBudgetExhausted, $report->reason); same([], $time->sleeps);
@@ -395,7 +392,7 @@ function cases(): array
             same($failure, raises(LogicException::class, static fn() => $retry->run($op, new RetryPolicy(3, new Backoff(), $condition), static fn() => throw $failure)));
             $sleeper = new class($failure) implements SleeperInterface {
                 public function __construct(private Throwable $failure) {}
-                public function sleep(int $milliseconds): void { throw $this->failure; }
+                public function sleepMicroseconds(int $microseconds): void { throw $this->failure; }
             };
             same($failure, raises(LogicException::class, static fn() => (new RetryExecutor($sleeper, $time))->run($op, new RetryPolicy(3, new Backoff(), $condition))));
             same(3, $calls); same([], $time->sleeps);
@@ -408,7 +405,7 @@ function cases(): array
             raises(UnexpectedValueException::class, static fn() => (new RetryExecutor($time, $time))->run(static fn() => false,
                 new RetryPolicy(2, new Backoff(), $condition, null, static fn() => '2')));
             $time->now = -1;
-            raises(UnexpectedValueException::class, static fn() => (new RetryExecutor($time, $time))->run(static fn() => throw new LogicException(),
+            raises(RuntimeException::class, static fn() => (new RetryExecutor($time, $time))->run(static fn() => throw new LogicException(),
                 new RetryPolicy(2, new Backoff(), $condition)));
         },
         'exception type matching and zero delay observer' => static function (): void {
@@ -432,7 +429,7 @@ function cases(): array
             same(2, $outer->lastAttempt->attemptNumber); same([1, 1, 1], $backoff->ordinals);
         },
     ];
-    $merged = mergeCases(edgeCases(), lifecycleCases(), timelineCases(), callbackCases(), boundaryCases(), $base);
+    $merged = mergeCases(clockCases(), edgeCases(), lifecycleCases(), timelineCases(), callbackCases(), boundaryCases(), $base);
     foreach ($merged as $name => $case) {
         $merged[$name] = static fn() => ContractAssertions::run($case);
     }

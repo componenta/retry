@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Componenta\Retry\Tests;
 
 use Componenta\Backoff\{ExponentialBackoff, FullJitter, JitteredBackoff};
-use Componenta\Retry\{CallbackCondition, NativeSleeper, RetryAttempt, RetryExecutor, RetryOnException, RetryPolicy, StopReason};
+use Componenta\Retry\{CallbackCondition, RetryAttempt, RetryExecutor, RetryOnException, RetryPolicy, StopReason};
 use InvalidArgumentException;
 use RuntimeException;
 use UnexpectedValueException;
@@ -70,7 +70,6 @@ function boundaryCases(): array
                 raises(InvalidArgumentException::class, static fn() => new RetryPolicy(1, $backoff, $condition, $negative));
                 raises(InvalidArgumentException::class, static fn() => RetryAttempt::returned($negative, 0, null));
                 raises(InvalidArgumentException::class, static fn() => RetryAttempt::returned(1, $negative, null));
-                raises(InvalidArgumentException::class, static fn() => (new NativeSleeper())->sleep($negative));
                 $time = new FakeTime(); $calls = 0;
                 $operation = static function () use (&$calls): int { return ++$calls; };
                 $executor = new RetryExecutor($time, $time);
@@ -78,7 +77,7 @@ function boundaryCases(): array
                     new RetryPolicy(2, new Backoff($negative), $condition)));
                 same(1, $calls); same([], $time->sleeps);
                 $time->now = $negative;
-                raises(UnexpectedValueException::class, static fn() => $executor->run($operation,
+                raises(RuntimeException::class, static fn() => $executor->run($operation,
                     new RetryPolicy(2, $backoff, $condition)));
                 same(1, $calls); same([], $backoff->ordinals);
             }
@@ -96,33 +95,6 @@ function boundaryCases(): array
             same([2, 4, 10, 2], $time->sleeps); same(18, $report->elapsedMilliseconds);
             same(5, $report->unwrap()); same(StopReason::AttemptsExhausted, $report->reason);
         },
-        'default executor uses native clock and sleeper together' => static function (): void {
-            $tick = 100_000_000; $reads = 0; $requests = []; $calls = 0;
-            NativeCalls::$clock = static function (bool $numeric) use (&$tick, &$reads): int {
-                ++$reads;
-                same(true, $numeric);
-                return $tick;
-            };
-            NativeCalls::$sleep = static function (int $seconds, int $nanoseconds) use (&$requests, &$tick): bool {
-                $requests[] = [$seconds, $nanoseconds];
-                $tick += $seconds * 1_000_000_000 + $nanoseconds;
-                return true;
-            };
-            try {
-                $report = (new RetryExecutor())->run(static function () use (&$calls, &$tick): int {
-                    $tick += 2_000_000;
-                    return ++$calls;
-                }, new RetryPolicy(4, new Backoff(4), new CallbackCondition(static fn() => true), 9));
-                same(2, $calls); same(2, $report->unwrap());
-                same(2, $report->lastAttempt->attemptNumber);
-                same(8, $report->lastAttempt->elapsedMilliseconds); same(8, $report->elapsedMilliseconds);
-                same(StopReason::TimeBudgetExhausted, $report->reason);
-                same([[0, 4_000_000]], $requests); same(true, $reads > 0);
-            } finally {
-                NativeCalls::$clock = null;
-                NativeCalls::$sleep = null;
-            }
-        },
         'default executor operates with real native dependencies' => static function (): void {
             $calls = 0;
             $report = (new RetryExecutor())->run(static function () use (&$calls): int { return ++$calls; },
@@ -130,51 +102,6 @@ function boundaryCases(): array
             same(2, $calls); same(2, $report->unwrap());
             same(StopReason::AttemptsExhausted, $report->reason);
             same(true, $report->elapsedMilliseconds >= $report->lastAttempt->elapsedMilliseconds);
-        },
-        'interrupted sleep rounds every remainder upward without losing time' => static function (): void {
-            foreach ([0, 1, 999, 1000, 1001, 499_999_999, 999_998_999, 999_999_000, 999_999_001, 999_999_999] as $ns) {
-                foreach ([0, 7] as $seconds) {
-                    $requests = [];
-                    NativeCalls::$sleep = static function (int $s, int $n) use (&$requests, $seconds, $ns): array|bool {
-                        $requests[] = [$s, $n];
-                        return count($requests) === 1 ? ['seconds' => $seconds, 'nanoseconds' => $ns] : true;
-                    };
-                    try {
-                        (new NativeSleeper())->sleep(8000);
-                        same([8, 0], $requests[0]);
-                        if ($seconds === 0 && $ns === 0 && count($requests) === 1) { continue; }
-                        same(2, count($requests));
-                        [$s, $n] = $requests[1];
-                        $requested = $s * 1_000_000_000 + $n;
-                        $remainder = $seconds * 1_000_000_000 + $ns;
-                        same(true, $s >= 0 && $n >= 0 && $n < 1_000_000_000);
-                        same(0, $n % 1000);
-                        same(true, $requested >= $remainder && $requested - $remainder < 1000);
-                    } finally {
-                        NativeCalls::$sleep = null;
-                    }
-                }
-            }
-        },
-        'native failure during a later chunk or resumed remainder aborts the wait' => static function (): void {
-            foreach ([false, true] as $interrupted) {
-                $requests = [];
-                NativeCalls::$sleep = static function (int $s, int $n) use (&$requests, $interrupted): array|bool {
-                    $requests[] = [$s, $n];
-                    return match (count($requests)) {
-                        1 => true,
-                        2 => $interrupted ? ['seconds' => 1, 'nanoseconds' => 999] : false,
-                        default => false,
-                    };
-                };
-                try {
-                    raises(RuntimeException::class, static fn() => (new NativeSleeper())->sleep(PHP_INT_MAX));
-                    same($interrupted ? 3 : 2, count($requests));
-                    if ($interrupted) { same([1, 1000], $requests[2]); }
-                } finally {
-                    NativeCalls::$sleep = null;
-                }
-            }
         },
         'run reports nonretryable errors and explicitly retries allowed errors' => static function (): void {
             $error = new \TypeError('operation failed'); $time = new FakeTime(); $calls = 0;
@@ -215,15 +142,16 @@ function boundaryCases(): array
                 same(2, $calls); same([[1, $first, 4]], $events); same([4], $time->sleeps);
             }
         },
-        'maximum elapsed budget permits the last representable millisecond' => static function (): void {
+        'maximum integral nanosecond interval preserves exact millisecond reports and budget arithmetic' => static function (): void {
             $time = new FakeTime(); $calls = 0;
-            $report = (new RetryExecutor($time, $time))->run(static function () use ($time, &$calls): int {
-                if (++$calls === 2) { ++$time->now; }
+            $maximum = intdiv(PHP_INT_MAX, 1_000_000);
+            $report = (new RetryExecutor($time, $time))->run(static function () use ($time, &$calls, $maximum): int {
+                $time->now += ++$calls === 1 ? $maximum - 1 : 1;
                 return $calls;
-            }, new RetryPolicy(3, new Backoff(PHP_INT_MAX - 1), new CallbackCondition(retryFirstAttempt(...)), PHP_INT_MAX));
-            same(2, $calls); same([PHP_INT_MAX - 1], $time->sleeps);
-            same(PHP_INT_MAX, $report->elapsedMilliseconds);
-            same(PHP_INT_MAX, $report->lastAttempt->elapsedMilliseconds);
+            }, new RetryPolicy(3, new Backoff(0), new CallbackCondition(retryFirstAttempt(...)), $maximum));
+            same(2, $calls); same([], $time->sleeps);
+            same($maximum, $report->elapsedMilliseconds);
+            same($maximum, $report->lastAttempt->elapsedMilliseconds);
             same(StopReason::ConditionDeclined, $report->reason); same(2, $report->unwrap());
             $time = new FakeTime();
             $report = (new RetryExecutor($time, $time))->run(static fn() => false,
@@ -271,18 +199,18 @@ function boundaryCases(): array
                                     $state->events[] = $phase;
                                 };
                                 $failure = new \LogicException('Clock fault at ' . $faultPhase);
-                                $clock = new class($state, $faultPhase, $throwClockError, $failure) implements \Componenta\Retry\MonotonicClockInterface {
+                                $clock = new class($state, $faultPhase, $throwClockError, $failure) implements \Componenta\Clock\MonotonicClockInterface {
                                     private ?int $previous = null;
                                     public function __construct(private \stdClass $state, private string $faultPhase,
                                         private bool $throwClockError, private \LogicException $failure) {}
-                                    public function nowMilliseconds(): int {
+                                    public function nowNanoseconds(): int {
                                         if ($this->state->phase === $this->faultPhase) {
                                             if ($this->throwClockError) { throw $this->failure; }
                                             // Later faults remain above the origin: checking only the
                                             // start tick is insufficient to detect this regression.
                                             return ($this->previous ?? 0) - 1;
                                         }
-                                        return $this->previous = $this->state->now;
+                                        return $this->previous = $this->state->now * 1_000_000;
                                     }
                                 };
                                 $backoff = new class($advance) implements \Componenta\Backoff\BackoffInterface {
@@ -293,10 +221,10 @@ function boundaryCases(): array
                                         return 10;
                                     }
                                 };
-                                $sleeper = new class($advance) implements \Componenta\Retry\SleeperInterface {
+                                $sleeper = new class($advance) implements \Componenta\Clock\SleeperInterface {
                                     public function __construct(private \Closure $advance) {}
-                                    public function sleep(int $milliseconds): void {
-                                        same(10, $milliseconds);
+                                    public function sleepMicroseconds(int $microseconds): void {
+                                        same(10_000, $microseconds);
                                         ($this->advance)('sleep');
                                     }
                                 };
@@ -312,7 +240,7 @@ function boundaryCases(): array
                                 $floor = $withFloor ? static function () use ($advance): int { $advance('floor'); return 0; } : null;
                                 $hook = $withHook ? static function () use ($advance): void { $advance('hook'); } : null;
                                 $policy = new RetryPolicy(2, $backoff, $condition, $budget, $floor);
-                                $error = raises($throwClockError ? \LogicException::class : UnexpectedValueException::class,
+                                $error = raises($throwClockError ? \LogicException::class : RuntimeException::class,
                                     static fn() => (new RetryExecutor($sleeper, $clock))->run($operation, $policy, $hook));
                                 if ($throwClockError) { same($failure, $error); }
                                 same(array_slice($phases, 0, array_search($faultPhase, $phases, true) + 1), $state->events);

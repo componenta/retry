@@ -4,6 +4,12 @@ declare(strict_types=1);
 
 namespace Componenta\Retry;
 
+use Componenta\Clock\MonotonicClock;
+use Componenta\Clock\MonotonicClockInterface;
+use Componenta\Clock\NativeSleeper;
+use Componenta\Clock\SleeperInterface;
+use Componenta\Clock\Stopwatch;
+use OverflowException;
 use Throwable;
 use UnexpectedValueException;
 
@@ -11,7 +17,7 @@ final readonly class RetryExecutor
 {
     public function __construct(
         private SleeperInterface $sleeper = new NativeSleeper(),
-        private MonotonicClockInterface $clock = new NativeMonotonicClock(),
+        private MonotonicClockInterface $clock = new MonotonicClock(),
     ) {}
 
     /**
@@ -33,7 +39,7 @@ final readonly class RetryExecutor
      */
     public function run(callable $operation, RetryPolicy $policy, ?callable $beforeWait = null): RetryReport
     {
-        $start = $lastTick = $this->readTick();
+        $timer = new Stopwatch($this->clock);
         $number = 1;
         $budget = $policy->maxElapsedMilliseconds;
         while (true) {
@@ -44,12 +50,12 @@ final readonly class RetryExecutor
             } catch (Throwable $exception) {
                 $value = null;
             }
-            $elapsed = $this->elapsed($start, $lastTick);
+            $elapsed = self::milliseconds($timer->elapsedNanoseconds());
             $attempt = $exception === null
                 ? RetryAttempt::returned($number, $elapsed, $value)
                 : RetryAttempt::thrown($number, $elapsed, $exception);
             $retry = $policy->condition->shouldRetry($attempt);
-            $elapsed = $this->elapsed($start, $lastTick);
+            $elapsed = self::milliseconds($timer->elapsedNanoseconds());
             if (!$retry) {
                 return new RetryReport($attempt, StopReason::ConditionDeclined, $elapsed);
             }
@@ -74,7 +80,8 @@ final readonly class RetryExecutor
                 }
                 $delay = max($delay, $minimum);
             }
-            $elapsed = $this->elapsed($start, $lastTick);
+            $sample = $timer->elapsedNanoseconds();
+            $elapsed = self::milliseconds($sample);
             if (!$this->fits($budget, $elapsed, $delay)) {
                 return new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed);
             }
@@ -82,15 +89,15 @@ final readonly class RetryExecutor
             if ($beforeWait !== null) {
                 // A notification must not grant write access to validated state.
                 $beforeWait(...[$attempt, $delay]);
-                $elapsed = $this->elapsed($start, $lastTick);
+                $sample = $timer->elapsedNanoseconds();
+                $elapsed = self::milliseconds($sample);
                 if (!$this->fits($budget, $elapsed, $delay)) {
                     return new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed);
                 }
             }
-            if ($delay > 0) {
-                $this->sleeper->sleep($delay);
-            }
-            $elapsed = $this->elapsed($start, $lastTick);
+            $elapsed = $delay > 0
+                ? $this->wait($timer, $sample, $delay, $budget)
+                : self::milliseconds($timer->elapsedNanoseconds());
             if (!$this->fits($budget, $elapsed, 0)) {
                 return new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed);
             }
@@ -102,19 +109,44 @@ final readonly class RetryExecutor
         }
     }
 
-    private function readTick(?int $previous = null): int
+    /** Measure the whole wait, even if an interruptible sleeper returns early. */
+    private function wait(Stopwatch $timer, int|float $started, int $delay, ?int $budget): int
     {
-        $tick = $this->clock->nowMilliseconds();
-        if ($tick < 0 || ($previous !== null && $tick < $previous)) {
-            throw new UnexpectedValueException('Monotonic clock returned an invalid tick.');
+        $completed = 0;
+        $fraction = 0;
+        while (true) {
+            // Keep each request below the native Windows unsigned-microsecond
+            // limit and avoid multiplying the full (potentially huge) delay.
+            $chunk = min($delay - $completed, 3_600_000);
+            $remaining = $chunk * 1_000_000 - $fraction;
+            $microseconds = is_int($remaining)
+                ? intdiv($remaining + 999, 1000)
+                : max(1, (int) ceil($remaining / 1000));
+            $this->sleeper->sleepMicroseconds($microseconds);
+            $sample = $timer->elapsedNanoseconds();
+            $elapsed = self::milliseconds($sample);
+            if (!$this->fits($budget, $elapsed, 0)) {
+                return $elapsed;
+            }
+            $waited = $sample - $started;
+            $completed = self::milliseconds($waited);
+            if ($completed >= $delay) {
+                return $elapsed;
+            }
+            $fraction = is_int($waited) ? $waited % 1_000_000 : fmod($waited, 1_000_000);
         }
-        return $tick;
     }
 
-    private function elapsed(int $start, int &$lastTick): int
+    private static function milliseconds(int|float $nanoseconds): int
     {
-        $lastTick = $this->readTick($lastTick);
-        return $lastTick - $start;
+        if (is_int($nanoseconds) || $nanoseconds < (float) PHP_INT_MAX) {
+            return intdiv((int) $nanoseconds, 1_000_000);
+        }
+        $milliseconds = floor($nanoseconds / 1_000_000);
+        if ($milliseconds >= (float) PHP_INT_MAX) {
+            throw new OverflowException('Elapsed time exceeds the integer millisecond report range.');
+        }
+        return (int) $milliseconds;
     }
 
     private function fits(?int $budget, int $elapsed, int $delay): bool
