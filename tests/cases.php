@@ -138,6 +138,34 @@ function mergeCases(array ...$groups): array
 function cases(): array
 {
     $base = [
+        'shared clock and interruptible sleeper enforce the entire retry delay' => static function (): void {
+            $clock = new \Componenta\Clock\ManualMonotonicClock(123);
+            $sleeper = new class($clock) implements \Componenta\Clock\SleeperInterface {
+                public array $requests = [];
+                public function __construct(private \Componenta\Clock\ManualMonotonicClock $clock) {}
+                public function sleepMicroseconds(int $microseconds): void
+                {
+                    $this->requests[] = $microseconds;
+                    if (count($this->requests) === 1) {
+                        $this->clock->advance(1_000_500);
+                        return;
+                    }
+                    $this->clock->advance($microseconds * 1000);
+                }
+            };
+            $starts = [];
+            $report = (new RetryExecutor($sleeper, $clock))->run(
+                static function () use ($clock, &$starts): int {
+                    $starts[] = $clock->nowNanoseconds();
+                    return count($starts);
+                },
+                new RetryPolicy(2, new FixedBackoff(3), new CallbackCondition(static fn(RetryAttempt $attempt): bool => $attempt->attemptNumber === 1)),
+            );
+            same([3_000, 2_000], $sleeper->requests);
+            same([123, 3_000_623], $starts);
+            same(2, $report->unwrap());
+            same(3, $report->elapsedMilliseconds);
+        },
         'test runner rejects duplicate and empty case groups' => static function (): void {
             $case = static function (): void {};
             same(['first' => $case, 'second' => $case], mergeCases(['first' => $case], ['second' => $case]));
