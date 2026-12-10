@@ -91,8 +91,7 @@ final readonly class RetryExecutor
                 }
                 $delay = max($delay, $minimum);
             }
-            $sample = $timer->elapsedNanoseconds();
-            $elapsed = self::milliseconds($sample);
+            $elapsed = self::milliseconds($timer->elapsedNanoseconds());
             if (!$this->fits($budget, $elapsed, $delay)) {
                 return $report ? new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed) : $attempt;
             }
@@ -100,14 +99,13 @@ final readonly class RetryExecutor
             if ($beforeWait !== null) {
                 // A notification must not grant write access to validated state.
                 $beforeWait(...[$attempt, $delay]);
-                $sample = $timer->elapsedNanoseconds();
-                $elapsed = self::milliseconds($sample);
+                $elapsed = self::milliseconds($timer->elapsedNanoseconds());
                 if (!$this->fits($budget, $elapsed, $delay)) {
                     return $report ? new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed) : $attempt;
                 }
             }
             $elapsed = $delay > 0
-                ? $this->wait($timer, $sample, $delay, $budget)
+                ? $this->wait($timer, $delay, $budget)
                 : self::milliseconds($timer->elapsedNanoseconds());
             if ($budget !== null && $elapsed >= $budget) {
                 return $report ? new RetryReport($attempt, StopReason::TimeBudgetExhausted, $elapsed) : $attempt;
@@ -121,8 +119,9 @@ final readonly class RetryExecutor
     }
 
     /** Measure the whole wait, even if an interruptible sleeper returns early. */
-    private function wait(Stopwatch $timer, int|float $started, int $delay, ?int $budget): int
+    private function wait(Stopwatch $timer, int $delay, ?int $budget): int
     {
+        $timer->markLastSample();
         $completed = 0;
         $fraction = 0;
         while (true) {
@@ -134,12 +133,11 @@ final readonly class RetryExecutor
                 ? intdiv($remaining + 999, 1000)
                 : max(1, (int) ceil($remaining / 1000));
             $this->sleeper->sleepMicroseconds($microseconds);
-            $sample = $timer->elapsedNanoseconds();
-            $elapsed = self::milliseconds($sample);
+            $elapsed = self::milliseconds($timer->elapsedNanoseconds());
             if ($budget !== null && $elapsed >= $budget) {
                 return $elapsed;
             }
-            $waited = $sample - $started;
+            $waited = $timer->elapsedSinceMarkNanoseconds();
             $completed = self::milliseconds($waited);
             if ($completed >= $delay) {
                 return $elapsed;

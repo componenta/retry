@@ -5,7 +5,7 @@
     "license": "MIT",
     "require": {
         "componenta/backoff": "^1.0",
-        "componenta/clock": "^2.0",
+        "componenta/clock": "^2.1",
         "php": "^8.4",
         "php-64bit": "*"
     },

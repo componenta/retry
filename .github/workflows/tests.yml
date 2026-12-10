@@ -22,12 +22,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: componenta/clock
+          ref: 636aa2d4273f0a0658f1a0410acaeb2fcc4755a6
+          path: .integration-clock
+          persist-credentials: false
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
           coverage: ${{ matrix.coverage }}
           tools: composer:v2
-      - run: composer update --prefer-dist --no-interaction --no-progress
+      - name: Install exact unpublished Clock core
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C .integration-clock rev-parse HEAD)" = "636aa2d4273f0a0658f1a0410acaeb2fcc4755a6"
+          composer validate --strict
+          composer config --json repositories.unified-clock '{"type":"path","url":".integration-clock","options":{"symlink":false,"versions":{"componenta/clock":"2.1.0"}}}'
+          composer update --prefer-dist --no-interaction --no-progress
+          cmp .integration-clock/src/Stopwatch.php vendor/componenta/clock/src/Stopwatch.php
+          cmp .integration-clock/src/Internal/MonotonicInterval.php vendor/componenta/clock/src/Internal/MonotonicInterval.php
+          cmp .integration-clock/src/Internal/NanosecondArithmetic.php vendor/componenta/clock/src/Internal/NanosecondArithmetic.php
       - name: Check standalone source bootstrap
         run: php tests/run.php --backoff-source=vendor/componenta/backoff/src --clock-source=vendor/componenta/clock/src
       - run: composer test:standalone
