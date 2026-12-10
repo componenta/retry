@@ -99,7 +99,12 @@ function boundaryCases(): array
         'default executor operates with real native dependencies' => static function (): void {
             $calls = 0;
             $report = (new RetryExecutor())->run(static function () use (&$calls): int { return ++$calls; },
-                new RetryPolicy(2, new Backoff(1), new CallbackCondition(static fn() => true)));
+                new RetryPolicy(2, new Backoff(1), new CallbackCondition(static function (RetryAttempt $attempt): bool {
+                    if ($attempt->attemptNumber > 2) {
+                        ContractAssertions::fail(new \AssertionError('Native smoke scenario exceeded the attempt bound.'));
+                    }
+                    return true;
+                })));
             same(2, $calls); same(2, $report->unwrap());
             same(StopReason::AttemptsExhausted, $report->reason);
             same(true, $report->elapsedMilliseconds >= $report->lastAttempt->elapsedMilliseconds);

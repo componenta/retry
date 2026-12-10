@@ -88,6 +88,22 @@ function raises(string $class, callable $call): Throwable
     ContractAssertions::fail(new \AssertionError('Expected ' . $class));
 }
 
+/** The finite test schedules must never depend on the mutation runner timeout. */
+final class BoundedClock implements MonotonicClockInterface
+{
+    private int $reads = 0;
+
+    public function __construct(private MonotonicClockInterface $source) {}
+
+    public function nowNanoseconds(): int|float
+    {
+        if (++$this->reads > 256) {
+            ContractAssertions::fail(new \AssertionError('The finite retry scenario did not terminate.'));
+        }
+        return $this->source->nowNanoseconds();
+    }
+}
+
 final class FakeTime implements MonotonicClockInterface, SleeperInterface
 {
     public int $now = 0;
@@ -95,9 +111,20 @@ final class FakeTime implements MonotonicClockInterface, SleeperInterface
     /** @var list<int> */
     public array $sleeps = [];
 
-    public function nowNanoseconds(): int|float { return $this->now * 1_000_000; }
+    private int $reads = 0;
+
+    public function nowNanoseconds(): int|float
+    {
+        if (++$this->reads > 256) {
+            ContractAssertions::fail(new \AssertionError('The finite retry scenario did not terminate.'));
+        }
+        return $this->now * 1_000_000;
+    }
     public function sleepMicroseconds(int $microseconds): void
     {
+        if ($microseconds <= 0 || count($this->sleeps) >= 64) {
+            ContractAssertions::fail(new \AssertionError('An unexpected wait cannot advance this finite schedule.'));
+        }
         same(0, $microseconds % 1000);
         $milliseconds = intdiv($microseconds, 1000);
         $this->sleeps[] = $milliseconds;
@@ -112,6 +139,9 @@ final class Backoff implements BackoffInterface
     public function __construct(public int $delay = 10) {}
     public function delayFor(int $retryOrdinal): int
     {
+        if (count($this->ordinals) >= 64) {
+            ContractAssertions::fail(new \AssertionError('Unexpected additional retry scheduling.'));
+        }
         $this->ordinals[] = $retryOrdinal;
         return $this->delay;
     }
@@ -157,7 +187,7 @@ function cases(): array
                 }
             };
             $starts = [];
-            $report = (new RetryExecutor($sleeper, $clock))->run(
+            $report = (new RetryExecutor($sleeper, new BoundedClock($clock)))->run(
                 static function () use ($clock, &$starts): int {
                     $starts[] = $clock->nowNanoseconds();
                     return count($starts);

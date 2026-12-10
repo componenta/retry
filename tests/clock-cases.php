@@ -19,7 +19,7 @@ function clockCases(): array
         'shared manual clock and sleeper measure elapsed time from the actual origin' => static function (): void {
             $clock = new ManualMonotonicClock(999_999);
             $starts = [];
-            $report = (new RetryExecutor(new ManualSleeper($clock), $clock))->run(
+            $report = (new RetryExecutor(new ManualSleeper($clock), new BoundedClock($clock)))->run(
                 static function () use ($clock, &$starts): int {
                     $starts[] = $clock->nowNanoseconds();
                     $clock->advance(500_000);
@@ -57,7 +57,7 @@ function clockCases(): array
                 };
                 $calls = 0;
                 $caught = raises(RuntimeException::class, static function () use ($clock, $sleeper, &$calls): void {
-                    (new RetryExecutor($sleeper, $clock))->run(static function () use (&$calls): int { return ++$calls; },
+                    (new RetryExecutor($sleeper, new BoundedClock($clock)))->run(static function () use (&$calls): int { return ++$calls; },
                         new RetryPolicy(2, new Backoff(PHP_INT_MAX), new CallbackCondition(static fn() => true)));
                 });
                 same($failure, $caught);
@@ -75,7 +75,7 @@ function clockCases(): array
                     $this->now += count($this->requests) === 1 ? 500_000.5 : $microseconds * 1000;
                 }
             };
-            $report = (new RetryExecutor($time, $time))->run(static fn() => false,
+            $report = (new RetryExecutor($time, new BoundedClock($time)))->run(static fn() => false,
                 new RetryPolicy(2, new Backoff(1), new CallbackCondition(static fn() => true)));
             same([1000, 500], $time->requests);
             same(1, $report->elapsedMilliseconds);
@@ -110,7 +110,7 @@ function clockCases(): array
                     }
                 };
                 $starts = [];
-                $report = (new RetryExecutor($time, $time))->run(
+                $report = (new RetryExecutor($time, new BoundedClock($time)))->run(
                     static function () use ($time, &$starts): int {
                         $starts[] = $time->now;
                         $time->now += 5_000_000;
@@ -204,7 +204,7 @@ function clockCases(): array
                 }
             };
             $starts = [];
-            $report = (new RetryExecutor($sleeper, $clock))->run(
+            $report = (new RetryExecutor($sleeper, new BoundedClock($clock)))->run(
                 static function () use ($clock, &$starts): int {
                     $starts[] = $clock->nowNanoseconds();
                     if (count($starts) === 1) { $clock->advance(5_500_000); }
