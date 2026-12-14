@@ -55,5 +55,5 @@ jobs:
         run: python3 tests/oracle/verify-elapsed.py
       - if: matrix.coverage == 'pcov'
         run: composer coverage
-      - if: matrix.coverage == 'pcov' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refactor/unify-retry-clock')
+      - if: matrix.coverage == 'pcov' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/refactor/shared-contracts-20261212')
         run: composer mutate
