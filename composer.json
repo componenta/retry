@@ -4,13 +4,13 @@
     "type": "library",
     "license": "MIT",
     "require": {
-        "componenta/backoff": "^1.0",
+        "componenta/backoff": "^1.1.1",
         "componenta/clock": "^2.1",
         "php": "^8.4",
         "php-64bit": "*"
     },
     "require-dev": {
-        "pestphp/pest": "^4.0",
+        "pestphp/pest": "^4.0 || ^5.5",
         "phpstan/phpstan": "^2.1"
     },
     "autoload": {
@@ -40,7 +40,8 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-main": "1.0.x-dev"
+            "dev-main": "2.0.x-dev",
+            "dev-dev": "2.0.x-dev"
         }
     },
     "minimum-stability": "stable",
