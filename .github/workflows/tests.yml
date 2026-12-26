@@ -33,7 +33,7 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: ${{ matrix.coverage }}
           tools: composer:v2
-      - name: Install exact unpublished Clock core
+      - name: Install Clock 2.1.0 from its release revision
         shell: bash
         run: |
           set -euo pipefail
